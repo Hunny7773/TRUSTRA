@@ -4,6 +4,22 @@ from datetime import datetime
 from src.data.event import BehavioralEvent
 from src.features.behavioral_features import BehavioralFeatures
 
+from typing import Dict
+
+from src.data.event import BehavioralEvent
+
+
+def extract_features(event: BehavioralEvent) -> Dict[str, float]:
+    """
+    Convert a behavioral event into numerical features
+    that can be used by TRUSTRA's risk engine.
+    """
+
+    return {
+        "is_failed": 0.0 if event.success else 1.0,
+        "has_device": 1.0 if event.device_id else 0.0,
+        "has_location": 1.0 if event.location else 0.0,
+    }
 
 def extract_features(
     events: Sequence[BehavioralEvent],
