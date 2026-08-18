@@ -1,15 +1,11 @@
-"""
-TRUSTRA - Behavioral Features
-
-Converts behavioral observations into numerical risk signals.
-"""
-
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class BehavioralFeatures:
-    """Numerical behavioral signals used by the risk engine."""
+    """
+    Numerical behavioral signals used by TRUSTRA's risk engine.
+    """
 
     failed_login_ratio: float = 0.0
     new_device: int = 0
@@ -18,7 +14,7 @@ class BehavioralFeatures:
     sensitive_resource_access: int = 0
 
     def as_dict(self) -> dict[str, float | int]:
-        """Return features in dictionary form."""
+        """Return the feature vector as a dictionary."""
 
         return {
             "failed_login_ratio": self.failed_login_ratio,
