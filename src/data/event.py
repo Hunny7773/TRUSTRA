@@ -1,24 +1,29 @@
-"""
-TRUSTRA - Behavioral Event Model
-
-Defines the structure of an individual behavioral/security event.
-"""
-
 from dataclasses import dataclass
 from datetime import datetime
 
 
-@dataclass(frozen=True)
+@dataclass
 class BehavioralEvent:
-    """Represents a single observable user behavior."""
+    """
+    Represents a single behavioral event observed by TRUSTRA.
+    """
 
     user_id: str
     event_type: str
     timestamp: datetime
+    device_id: str
+    location: str
+    success: bool
 
-    device_id: str | None = None
-    ip_address: str | None = None
-    location: str | None = None
+    def __post_init__(self) -> None:
+        if not self.user_id:
+            raise ValueError("user_id cannot be empty")
 
-    success: bool = True
-    resource: str | None = None
+        if not self.event_type:
+            raise ValueError("event_type cannot be empty")
+
+        if not self.device_id:
+            raise ValueError("device_id cannot be empty")
+
+        if not self.location:
+            raise ValueError("location cannot be empty")
