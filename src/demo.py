@@ -19,7 +19,8 @@ def main() -> None:
         hour=10,
     )
 
-    # Simulate a suspicious event.
+
+    # Simulate a suspicious event check behaviour
     events = [
         BehavioralEvent(
             user_id=user_id,
@@ -35,6 +36,7 @@ def main() -> None:
         events,
         baseline,
     )
+
 
     print("\n" + "=" * 50)
     print("              TRUSTRA")
