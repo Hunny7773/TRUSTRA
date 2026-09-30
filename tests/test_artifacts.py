@@ -244,3 +244,97 @@ def test_save_requires_fitted_model(tmp_path):
             score_fusion=fusion,
             baselines=baselines,
         )
+
+def test_loaded_artifact_performs_hybrid_inference(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from src.data.event import BehavioralEvent
+    from src.ml.hybrid_inference import HybridRiskInference
+
+    model, fusion, baselines = make_components()
+
+    path = (
+        tmp_path
+        / "trustra_model.joblib"
+    )
+
+    save_trustra_artifact(
+        path,
+        random_forest=model,
+        score_fusion=fusion,
+        baselines=baselines,
+    )
+
+    ml_inference, loaded_fusion, loaded_baselines = (
+        load_hybrid_inference(path)
+    )
+
+    inference = HybridRiskInference(
+        ml_inference=ml_inference,
+        fusion=loaded_fusion,
+        baselines=loaded_baselines,
+    )
+
+    history = [
+        BehavioralEvent(
+            user_id="user_001",
+            event_type="login",
+            timestamp=datetime(
+                2026,
+                8,
+                10,
+                10,
+                0,
+                tzinfo=timezone.utc,
+            ),
+            device_id="device_001",
+            location="Ahmedabad",
+            success=True,
+        ),
+        BehavioralEvent(
+            user_id="user_001",
+            event_type="login",
+            timestamp=datetime(
+                2026,
+                8,
+                10,
+                10,
+                10,
+                tzinfo=timezone.utc,
+            ),
+            device_id="device_001",
+            location="Ahmedabad",
+            success=True,
+        ),
+    ]
+
+    current_event = BehavioralEvent(
+        user_id="user_001",
+        event_type="password_change",
+        timestamp=datetime(
+            2026,
+            8,
+            10,
+            10,
+            20,
+            tzinfo=timezone.utc,
+        ),
+        device_id="device_001",
+        location="Ahmedabad",
+        success=True,
+    )
+
+    result = inference.predict_event(
+        current_event,
+        history,
+    )
+
+    assert 0.0 <= result.ml_anomaly_score <= 1.0
+    assert 0.0 <= result.behavioral_score <= 1.0
+    assert 0.0 <= result.fused_score <= 1.0
+    assert 0.0 <= result.threshold <= 1.0
+    assert isinstance(
+        result.is_anomalous,
+        bool,
+    )
+    assert result.reasons
