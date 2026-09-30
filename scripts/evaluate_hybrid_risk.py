@@ -2,11 +2,20 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from pathlib import Path
+
+from src.ml.artifacts import save_trustra_artifact
+
+ARTIFACT_PATH = Path(
+    "artifacts/trustra_model.joblib"
+)
 
 from sklearn.metrics import (
     average_precision_score,
     roc_auc_score,
 )
+
+
 
 from src.ml.random_forest_baseline import RandomForestBaseline
 from src.ml.score_fusion import ScoreFusion
@@ -396,6 +405,32 @@ def main() -> None:
     fusion.set_config(
         weights=selected_weights,
         threshold=selected_threshold,
+    )
+        # ---------------------------------------------------------
+    # FREEZE + SAVE EXACT VALIDATED TRUSTRA ARTIFACT
+    # ---------------------------------------------------------
+    artifact_path = save_trustra_artifact(
+        ARTIFACT_PATH,
+        random_forest=rf,
+        score_fusion=fusion,
+        baselines=baselines,
+    )
+
+    print("\n" + "=" * 90)
+    print("TRUSTRA ARTIFACT SAVED")
+    print("=" * 90)
+    print(f"Path: {artifact_path}")
+    print(
+        f"RF threshold: "
+        f"{rf.threshold:.2f}"
+    )
+    print(
+        "Fusion weights: "
+        f"{dict(fusion.config.weights)}"
+    )
+    print(
+        f"Fusion threshold: "
+        f"{fusion.config.threshold:.2f}"
     )
 
     print("\n" + "=" * 90)
