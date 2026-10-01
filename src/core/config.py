@@ -1,33 +1,36 @@
-"""
-TRUSTRA - Core Configuration
-
-Central configuration for the TRUSTRA threat and identity risk engine.
-"""
-
-from dataclasses import dataclass
 from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-@dataclass(frozen=True)
-class Settings:
-    """Application-wide configuration."""
-
+class Settings(BaseSettings):
     project_name: str = "TRUSTRA"
     version: str = "0.1.0"
     environment: str = "development"
 
-    # Risk engine
     risk_threshold: float = 0.70
     high_risk_threshold: float = 0.85
 
-    # Paths
     data_dir: Path = PROJECT_ROOT / "data"
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
     processed_data_dir: Path = PROJECT_ROOT / "data" / "processed"
     model_dir: Path = PROJECT_ROOT / "models"
+
+    database_host: str = "localhost"
+    database_port: int = 5432
+    database_name: str = "trustra"
+    database_user: str = "trustra_app"
+    database_password: SecretStr = SecretStr("")
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
 settings = Settings()
