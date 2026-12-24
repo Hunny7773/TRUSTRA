@@ -3,6 +3,11 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
+from pathlib import Path
+
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -21,7 +26,7 @@ from src.ml.artifacts import load_trustra_artifact
 from src.ml.hybrid_inference import HybridRiskInference
 from src.ml.inference import RandomForestInference
 from src.security.auth import require_roles
-from src.db.database import get_db
+from src.db.database import engine, get_db
 from src.core.config import settings
 from src.db.models.audit_log import AuditLog
 from src.db.models.user_account import UserAccount
@@ -34,6 +39,9 @@ from sqlalchemy.orm import Session
 APP_VERSION = "0.1.0"
 
 ARTIFACT_PATH = settings.model_artifact_path
+MIGRATION_HEAD = ScriptDirectory.from_config(
+    Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+).get_current_head()
 
 
 @asynccontextmanager
@@ -71,12 +79,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-    ],
+    allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Content-Type", "Authorization", "X-TRUSTRA-Ingestion-Key"],
@@ -102,18 +105,27 @@ def health(request: Request) -> dict[str, object]:
         )
     )
 
-    from src.db.database import check_database_connection
+    migration_revision = None
     try:
-        database_ready = check_database_connection()
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+            database_ready = True
+            migration_revision = MigrationContext.configure(connection).get_current_revision()
     except Exception:
         database_ready = False
+    schema_ready = database_ready and migration_revision == MIGRATION_HEAD
+    ingestion_ready = bool(settings.ingestion_api_key.get_secret_value())
+    status = "ok" if ready and schema_ready and ingestion_ready else ("starting" if not ready else "degraded")
 
     return {
-        "status": "ok" if ready and database_ready else ("starting" if not ready else "degraded"),
+        "status": status,
         "service": "trustra-api",
         "version": APP_VERSION,
         "model_loaded": ready,
         "database_ready": database_ready,
+        "schema_ready": schema_ready,
+        "migration_revision": migration_revision,
+        "ingestion_ready": ingestion_ready,
         "timestamp": datetime.now(
             timezone.utc
         ).isoformat(),

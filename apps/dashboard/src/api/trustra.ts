@@ -1,7 +1,7 @@
-export interface HealthResponse { status: "ok" | "starting" | "degraded"; service: string; version: string; model_loaded: boolean; database_ready?: boolean; timestamp: string; }
+export interface HealthResponse { status: "ok" | "starting" | "degraded"; service: string; version: string; model_loaded: boolean; database_ready?: boolean; schema_ready?: boolean; migration_revision?: string | null; ingestion_ready?: boolean; timestamp: string; }
 export interface AnalysisOperations {
   checked_at: string; last_successful_ingestion_at: string | null;
-  jobs: { pending: number; processing: number; completed: number; failed: number };
+  jobs: { pending: number; pending_baseline: number; queued: number; processing: number; completed: number; failed: number; excluded: number };
   completed_latency_ms: { sample_size: number; average: number | null; p95: number | null };
   active_workers: { worker_id: string; started_at: string; last_seen_at: string }[];
 }
@@ -17,13 +17,14 @@ export interface ModelResponse {
 }
 export interface Page<T> { items: T[]; page: number; page_size: number; total: number; }
 export interface UserRow { id: string; external_id: string; name: string; email: string | null; status: string; created_at: string; last_seen_at: string | null; }
-export interface EventAssessment { score: number; decision: string; risk_level: string; reasons: string[]; model_fingerprint?: string | null; }
+export interface EventAssessment { score: number; decision: string; risk_level: string; reasons: string[]; model_fingerprint?: string | null; baseline_version?: number | null; }
 export interface EventRow {
   id: string; user_external_id: string; external_event_id: string | null; source: string; event_type: string;
   timestamp: string; device_id: string | null; ip_address: string | null; country: string | null;
   region: string | null; city: string | null; success: boolean; payload: Record<string, unknown> | null;
   ingested_at: string; assessment: EventAssessment | null;
-  analysis_status?: "pending" | "processing" | "completed" | "failed" | null; analysis_attempts?: number;
+  analysis_status?: "pending_baseline" | "queued" | "processing" | "completed" | "failed" | "excluded" | "pending" | null;
+  analysis_attempts?: number; analysis_detail?: string | null;
 }
 export interface AlertRow {
   id: string; title: string; description: string; severity: string; status: string;
@@ -125,9 +126,9 @@ export function updateAlert(id: string, status: "acknowledged" | "resolved") {
 }
 export function getBaseline(id: string) { return request<Baseline>(`/users/${encodeURIComponent(id)}/baseline`); }
 export function getBaselineVersions(id: string) { return request<BaselineVersion[]>(`/users/${encodeURIComponent(id)}/baseline/versions`); }
-export function enrollBaseline(id: string, confirmed_event_ids: string[], reason: string) {
+export function enrollBaseline(id: string, confirmed_event_ids: string[], reason: string, reviewed_as_normal: true) {
   return request<Baseline>(`/users/${encodeURIComponent(id)}/baseline/enroll`, {
-    method: "POST", body: JSON.stringify({ confirmed_event_ids, reason }),
+    method: "POST", body: JSON.stringify({ confirmed_event_ids, reason, reviewed_as_normal }),
   });
 }
 export function provisionAccount(input: { email: string; password: string; role: AnalystAccount["role"] }) {

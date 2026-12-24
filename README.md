@@ -37,6 +37,8 @@ python -m alembic upgrade head
 
 Configure a private `INGESTION_API_KEY` in the API environment before accepting telemetry. Producers send it as `X-TRUSTRA-Ingestion-Key`; the API fails closed when it is missing. Do not put the key in source control or print it in logs.
 
+Set `CORS_ORIGINS` to a comma-separated allowlist of dashboard origins when the dashboard and API are served from different origins. Local defaults cover Vite ports 5173 through 5175; production deployments should list only their trusted dashboard origin.
+
 Provision the first administrator explicitly after the database is at migration head. The script confirms the configured database and reads the password without echoing it:
 
 ```powershell
@@ -134,7 +136,9 @@ The test split is used only for the final report, never for model or threshold s
 3. The background worker analyzes queued events after they are ingested. `POST /events/{event_id}/analyze` remains available for an authenticated synchronous retry/investigation and returns the saved assessment on repeat calls.
 4. `GET /alerts` lists alerts; `PATCH /alerts/{id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`.
 
-Stored-event scoring requires a mature PostgreSQL behavioral baseline; synthetic training profiles bundled in the artifact are never treated as production enrollment. Authorized analysts can inspect `GET /users/{id}/baseline` and approve enrollment with `POST /users/{id}/baseline/enroll`; the authenticated analyst ID and enrollment reason are written to the audit log. At least 20 confirmed successful events are needed for maturity by default; this threshold is configurable with `BASELINE_MIN_EVENTS`. Failed or already-anomalous events are rejected. Snapshots and source event IDs are preserved in `behavior_baseline_versions`; `GET /users/{id}/baseline/versions` lists them. Drift is reported for analyst review and does not automatically alter alert decisions. A baseline cannot score events at or before its latest source event.
+Stored-event scoring requires a mature PostgreSQL behavioral baseline; synthetic training profiles bundled in the artifact are never treated as production enrollment. Authorized Analysts or Admins inspect the selected events, explicitly confirm them as normal or benign, provide an enrollment reason, and approve enrollment with `POST /users/{id}/baseline/enroll`. The actor, reason, confirmation, baseline version, and source event IDs are recorded. Failed or assessed-anomalous events are rejected. At least 20 confirmed successful events are needed for maturity by default; this threshold is configurable with `BASELINE_MIN_EVENTS`.
+
+New jobs wait in `pending_baseline` while a user has no mature confirmed profile. When an analyst approves a mature baseline, release is part of the same database transaction: source events and events at or before the latest baseline source timestamp become `excluded`; only later events become `queued`. An immature baseline keeps jobs waiting without worker retries. `GET /events` exposes each job's state and reason, and `GET /operations/analysis` shows waiting, queued, processing, failed, and excluded counts. Baseline snapshots and source event IDs are preserved in `behavior_baseline_versions`; `GET /users/{id}/baseline/versions` lists them. Drift is reported for analyst review and does not automatically alter alert decisions.
 
 `GET /auth/accounts` lists accounts for Admins; `PATCH /auth/accounts/{id}` changes role or status without allowing the final active Admin to be removed. `GET /auth/accounts/{id}/sessions` returns session metadata without bearer credentials, and `POST /auth/accounts/{id}/sessions/revoke` revokes active sessions. `GET /audit` is paginated and available to Admins and Analysts. Account, session, user, alert, baseline, and assessment changes are attributed in the audit log.
 
@@ -146,7 +150,7 @@ Every successfully ingested event and its `event_analysis_jobs` row are committe
 .\.venv\Scripts\python.exe -m src.worker.analysis_worker
 ```
 
-The worker claims jobs with PostgreSQL `FOR UPDATE SKIP LOCKED`, records a heartbeat, retries unexpected processing failures with bounded backoff, and recovers jobs whose worker lease expired. Permanent validation or baseline failures are marked failed for review. The existing analyst endpoint remains available and uses the same repeat-safe analysis service. `GET /operations/analysis` reports queue counts, active worker heartbeats, last successful ingestion, and latency over the latest completed jobs. The dashboard refreshes operational data and alerts every 15 seconds; this is polling, not push delivery. Events without a mature confirmed database baseline cannot be scored.
+The worker claims queued jobs with PostgreSQL `FOR UPDATE SKIP LOCKED`, records a heartbeat, retries unexpected processing failures with bounded backoff, and recovers jobs whose worker lease expired. Genuine processing failures become `failed`; invalid or pre-baseline events become `excluded`; missing or immature baselines remain in `pending_baseline`. The existing analyst endpoint remains available and uses the same repeat-safe analysis service. `GET /operations/analysis` reports each queue state, active worker heartbeats, last successful ingestion, and latency over the latest completed jobs. The dashboard refreshes operational data and alerts every 15 seconds; this is polling, not push delivery.
 
 ## Windows Security logon producer
 

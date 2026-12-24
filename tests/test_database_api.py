@@ -72,7 +72,15 @@ def test_user_and_event_flow():
             assert client.post("/events", json=naive_event).status_code == 422
             event = client.post("/events", json=event_payload)
             assert event.status_code == 201
-            assert event.json()["analysis_status"] == "pending"
+            assert event.json()["analysis_status"] == "pending_baseline"
+            assert "analyst-approved baseline" in event.json()["analysis_detail"]
+            with SessionLocal() as db:
+                job_id = db.query(EventAnalysisJob.id).filter_by(event_id=event.json()["id"]).scalar()
+            worker = AnalysisWorker(client.app.state.hybrid_inference, worker_id=f"cold-start-{uuid4().hex}")
+            assert worker.process_one(job_id) is False
+            with SessionLocal() as db:
+                job = db.get(EventAnalysisJob, job_id)
+                assert job.status == "pending_baseline" and job.attempts == 0
             assert client.post("/events", json=event_payload).status_code == 409
             assert event.json()["user_external_id"] == external_id
             related = client.get("/events", params={"event_id": event.json()["id"]})
@@ -98,7 +106,7 @@ def test_analysis_baseline_errors_idempotency_and_alert_review():
                     "timestamp": (now - timedelta(minutes=offset)).isoformat(), "device_id": "device_001", "city": "Ahmedabad", "success": True})
                 assert confirmed.status_code == 201
                 confirmed_ids.append(confirmed.json()["id"])
-            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": confirmed_ids, "reason": "Verified test enrollment baseline"})
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": confirmed_ids, "reason": "Verified test enrollment baseline"})
             assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
             earlier = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
                 "timestamp": (now - timedelta(minutes=5)).isoformat(), "device_id": "device_001", "city": "Ahmedabad", "success": True})
@@ -139,10 +147,10 @@ def test_analysis_baseline_errors_idempotency_and_alert_review():
             assert client.post(f"/events/{no_baseline_event.json()['id']}/analyze").status_code == 422
             with SessionLocal() as db:
                 job_id = db.query(EventAnalysisJob.id).filter_by(event_id=no_baseline_event.json()["id"]).scalar()
-            assert AnalysisWorker(client.app.state.hybrid_inference, worker_id=f"test-worker-{uuid4().hex}").process_one(job_id)
+            assert not AnalysisWorker(client.app.state.hybrid_inference, worker_id=f"test-worker-{uuid4().hex}").process_one(job_id)
             with SessionLocal() as db:
-                failed_job = db.get(EventAnalysisJob, job_id)
-                assert failed_job.status == "failed" and failed_job.attempts == 1
+                waiting_job = db.get(EventAnalysisJob, job_id)
+                assert waiting_job.status == "pending_baseline" and waiting_job.attempts == 0
 
             alerts = client.get("/alerts")
             assert alerts.status_code == 200 and any(item["id"] == alert_id for item in alerts.json())
@@ -176,16 +184,43 @@ def test_confirmed_baseline_enrollment_versions_drift_and_poisoning():
                     event_ids.append(response.json()["id"])
                 return event_ids
             first_ids = add_batch("known-device", "Ahmedabad")
-            partial = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": first_ids[:5], "reason": "Initial small sample"}, headers=BASELINE_HEADERS)
+            unconfirmed = client.post(
+                f"/users/{user_id}/baseline/enroll",
+                json={"confirmed_event_ids": first_ids, "reason": "Missing normal review confirmation"},
+                headers=BASELINE_HEADERS,
+            )
+            assert unconfirmed.status_code == 422
+            later_event = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test",
+                "event_type": "login", "timestamp": (start + timedelta(days=1)).isoformat(),
+                "device_id": "known-device", "city": "Ahmedabad", "success": True})
+            assert later_event.status_code == 201 and later_event.json()["analysis_status"] == "pending_baseline"
+            partial = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": first_ids[:5], "reason": "Initial small sample"}, headers=BASELINE_HEADERS)
             assert partial.status_code == 200 and partial.json()["status"] == "insufficient_history"
-            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": first_ids, "reason": "Initial confirmed activity"}, headers=BASELINE_HEADERS)
+            with SessionLocal() as db:
+                waiting = db.query(EventAnalysisJob).filter(EventAnalysisJob.event_id.in_(first_ids)).all()
+                assert len(waiting) == 20 and all(job.status == "pending_baseline" for job in waiting)
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": first_ids, "reason": "Initial confirmed activity"}, headers=BASELINE_HEADERS)
             assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
+            with SessionLocal() as db:
+                source_jobs = db.query(EventAnalysisJob).filter(EventAnalysisJob.event_id.in_(first_ids)).all()
+                assert all(job.status == "excluded" for job in source_jobs)
+                assert all("at or before" in job.status_reason for job in source_jobs)
+                later_job = db.query(EventAnalysisJob).filter_by(event_id=later_event.json()["id"]).one()
+                assert later_job.status == "queued" and later_job.status_reason is None
             assert enrolled.json()["version"] == 2
             assert client.get(f"/users/{user_id}/baseline/versions").json()[0]["version"] == 2
             next_ids = add_batch("new-device", "Mumbai")
-            updated = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": next_ids, "reason": "Approved drift update"}, headers=BASELINE_HEADERS)
+            with SessionLocal() as db:
+                queued = db.query(EventAnalysisJob).filter(EventAnalysisJob.event_id.in_(next_ids)).all()
+                assert all(job.status == "queued" for job in queued)
+            updated = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": next_ids, "reason": "Approved drift update"}, headers=BASELINE_HEADERS)
             assert updated.status_code == 200 and updated.json()["version"] == 3
             assert updated.json()["drift_detected"] is True
+            with SessionLocal() as db:
+                source_jobs = db.query(EventAnalysisJob).filter(EventAnalysisJob.event_id.in_(next_ids)).all()
+                assert all(job.status == "excluded" for job in source_jobs)
+                later_job = db.query(EventAnalysisJob).filter_by(event_id=later_event.json()["id"]).one()
+                assert later_job.status == "excluded"
             historical = client.post(f"/events/{first_ids[-1]}/analyze")
             assert historical.status_code == 422
             next_event = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test", "event_type": "login",
@@ -203,7 +238,7 @@ def test_confirmed_baseline_enrollment_versions_drift_and_poisoning():
                     behavioral_score=0.9, behavioral_deviation=0.8, hybrid_score=0.95, threshold=0.9,
                     risk_level="HIGH", is_anomalous=True, decision="ANOMALOUS"))
                 db.commit()
-            rejected = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": next_ids + [bad.json()["id"], flagged.json()["id"]], "reason": "Reject suspicious activity"}, headers=BASELINE_HEADERS)
+            rejected = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": next_ids + [bad.json()["id"], flagged.json()["id"]], "reason": "Reject suspicious activity"}, headers=BASELINE_HEADERS)
             assert rejected.status_code == 422
             assert client.get(f"/users/{user_id}/baseline").json()["version"] == 3
         finally:
@@ -223,7 +258,7 @@ def test_analysis_worker_completes_job_and_records_model_fingerprint():
                     "timestamp": (now - timedelta(minutes=offset)).isoformat(), "device_id": "known-device", "city": "Ahmedabad", "success": True})
                 assert event.status_code == 201
                 event_ids.append(event.json()["id"])
-            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": event_ids, "reason": "Confirmed worker test events"})
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"reviewed_as_normal": True, "confirmed_event_ids": event_ids, "reason": "Confirmed worker test events"})
             assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
             target = client.post("/events", json={"user_external_id": user_id, "event_type": "password_change",
                 "timestamp": (now + timedelta(days=1)).replace(hour=2).isoformat(), "device_id": "new-device", "city": "Singapore", "success": False})
@@ -240,6 +275,10 @@ def test_analysis_worker_completes_job_and_records_model_fingerprint():
                 assert assessment.model_fingerprint == client.app.state.hybrid_inference.artifact_fingerprint
                 assert assessment.is_anomalous is True
                 assert db.query(Alert).filter_by(assessment_id=assessment.id).count() == 1
+                baseline_version = assessment.baseline_version
+            listed_event = client.get("/events", params={"event_id": target.json()["id"]}).json()["items"][0]
+            assert listed_event["assessment"]["model_fingerprint"] == client.app.state.hybrid_inference.artifact_fingerprint
+            assert listed_event["assessment"]["baseline_version"] == baseline_version
             operations = client.get("/operations/analysis")
             assert operations.status_code == 200
             assert operations.json()["jobs"]["completed"] >= 1
@@ -265,7 +304,8 @@ def test_concurrent_baseline_updates_are_serialized_and_versioned():
             def update(reason: str) -> int:
                 with SessionLocal() as db:
                     user = db.query(User).filter_by(external_id=user_id).one()
-                    baseline, _ = BaselineService(db).enroll(user, event_ids, reason)
+                    baseline, _ = BaselineService(db).enroll(user, event_ids, reason, reviewed_as_normal=True)
+                    db.commit()
                     return baseline.baseline_version
 
             with ThreadPoolExecutor(max_workers=2) as pool:

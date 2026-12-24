@@ -1,6 +1,7 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ router = APIRouter(prefix="/users", tags=["Behavioral Baselines"])
 class BaselineEnrollment(BaseModel):
     confirmed_event_ids: list[UUID] = Field(min_length=1, max_length=5000)
     reason: str = Field(min_length=8, max_length=200)
+    reviewed_as_normal: Literal[True]
 
 
 def serialize(row: BehaviorBaseline | None, minimum: int) -> dict:
@@ -41,14 +43,19 @@ def enroll_baseline(external_id: str, payload: BaselineEnrollment, db: Session =
     if user is None:
         raise HTTPException(404, "User not found.")
     try:
-        baseline, drift = BaselineService(db).enroll(user, payload.confirmed_event_ids, payload.reason)
+        baseline, drift = BaselineService(db).enroll(
+            user,
+            payload.confirmed_event_ids,
+            payload.reason,
+            reviewed_as_normal=payload.reviewed_as_normal,
+        )
     except BaselineEnrollmentError as exc:
         raise HTTPException(422, str(exc)) from exc
     result = serialize(baseline, settings.baseline_min_events)
     result["drift_score"] = round(drift, 4)
     result["drift_detected"] = drift >= settings.baseline_drift_threshold
     from src.db.models.audit_log import AuditLog
-    db.add(AuditLog(actor_account_id=actor.id, action="approve_baseline_enrollment", resource_type="behavior_baseline", resource_id=str(baseline.id), audit_metadata={"reason": payload.reason, "version": baseline.baseline_version}))
+    db.add(AuditLog(actor_account_id=actor.id, action="approve_baseline_enrollment", resource_type="behavior_baseline", resource_id=str(baseline.id), audit_metadata={"reason": payload.reason, "reviewed_as_normal": True, "version": baseline.baseline_version}))
     db.commit()
     return result
 

@@ -20,8 +20,9 @@ router = APIRouter(prefix="/operations", tags=["Operations"])
 def analysis_operations(db: Session = Depends(get_db), _actor=Depends(require_roles("admin", "analyst", "viewer"))):
     counts = {
         status: db.scalar(select(func.count(EventAnalysisJob.id)).where(EventAnalysisJob.status == status)) or 0
-        for status in ("pending", "processing", "completed", "failed")
+        for status in ("pending_baseline", "queued", "processing", "completed", "failed", "excluded")
     }
+    counts["pending"] = counts["queued"]
     completed = db.execute(
         select(EventAnalysisJob.created_at, EventAnalysisJob.completed_at)
         .where(EventAnalysisJob.status == "completed", EventAnalysisJob.completed_at.is_not(None))

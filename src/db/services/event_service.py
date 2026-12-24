@@ -1,3 +1,4 @@
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from uuid import UUID
@@ -9,8 +10,11 @@ from src.db.exceptions import (
 )
 from src.db.models.event import Event
 from src.db.models.analysis_job import EventAnalysisJob
+from src.db.models.baseline import BehaviorBaseline
 from src.db.repositories.event_repository import EventRepository
 from src.db.repositories.user_repository import UserRepository
+from src.core.config import settings
+from src.db.services.analysis_lifecycle import classify_event_job
 
 
 class EventService:
@@ -57,7 +61,9 @@ class EventService:
         try:
             self.events.add(event)
             self.db.flush()
-            self.db.add(EventAnalysisJob(event_id=event.id))
+            baseline = self.db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == user.id))
+            job_status, status_reason = classify_event_job(baseline, event.timestamp, settings.baseline_min_events)
+            self.db.add(EventAnalysisJob(event_id=event.id, status=job_status, status_reason=status_reason))
             if user.last_seen_at is None or event.timestamp > user.last_seen_at:
                 user.last_seen_at = event.timestamp
             self.db.commit()

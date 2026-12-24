@@ -1,15 +1,17 @@
 from collections import Counter
-from datetime import timezone
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
+from src.db.models.analysis_job import EventAnalysisJob
 from src.db.models.baseline import BehaviorBaseline, BehaviorBaselineVersion
 from src.db.models.event import Event
 from src.db.models.risk import RiskAssessment
 from src.db.models.user import User
+from src.db.services.analysis_lifecycle import classify_event_job
 
 
 class BaselineEnrollmentError(ValueError):
@@ -22,19 +24,34 @@ class BaselineService:
     def __init__(self, db: Session):
         self.db = db
 
-    def enroll(self, user: User, event_ids: list[UUID], reason: str) -> tuple[BehaviorBaseline, float]:
+    def enroll(
+        self,
+        user: User,
+        event_ids: list[UUID],
+        reason: str,
+        *,
+        reviewed_as_normal: bool,
+    ) -> tuple[BehaviorBaseline, float]:
         user = self.db.scalar(select(User).where(User.id == user.id).with_for_update())
         if user is None:
             raise BaselineEnrollmentError("User no longer exists.")
         if not event_ids:
             raise BaselineEnrollmentError("At least one confirmed event is required.")
+        if not reviewed_as_normal:
+            raise BaselineEnrollmentError("An analyst must explicitly confirm the selected events as normal behavior.")
         if len(set(event_ids)) != len(event_ids):
             raise BaselineEnrollmentError("Duplicate event IDs are not allowed.")
         rows = list(self.db.scalars(select(Event).where(Event.user_id == user.id, Event.id.in_(event_ids)).order_by(Event.timestamp)))
         if len(rows) != len(event_ids):
             raise BaselineEnrollmentError("Every confirmed event must exist and belong to this user.")
         assessment_map = {row.event_id: row for row in self.db.scalars(select(RiskAssessment).where(RiskAssessment.event_id.in_(event_ids)))}
-        invalid = [row for row in rows if not row.success or (row.id in assessment_map and assessment_map[row.id].is_anomalous)]
+        invalid = [
+            row for row in rows
+            if not row.success or (
+                row.id in assessment_map
+                and (assessment_map[row.id].is_anomalous or assessment_map[row.id].decision != "NORMAL")
+            )
+        ]
         if invalid:
             raise BaselineEnrollmentError("Failed or anomalous events cannot enroll or update a baseline.")
         devices = Counter(row.device_id for row in rows if row.device_id)
@@ -52,7 +69,7 @@ class BaselineService:
             "location_counts": dict(sorted(locations.items())),
             "enrollment_policy": "explicit_confirmed_successful_events_v1",
         }
-        baseline = self.db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == user.id))
+        baseline = self.db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == user.id).with_for_update())
         drift = 0.0
         if baseline is None:
             baseline = BehaviorBaseline(user_id=user.id)
@@ -83,6 +100,21 @@ class BaselineService:
         baseline.profile = profile
         baseline.maturity = "mature" if len(rows) >= settings.baseline_min_events else "insufficient_history"
         self.db.add(BehaviorBaselineVersion(baseline_id=baseline.id, version=version, profile=profile, source_event_ids=[str(row.id) for row in rows], change_reason=reason))
-        self.db.commit()
-        self.db.refresh(baseline)
+
+        pending_jobs = self.db.scalars(
+            select(EventAnalysisJob)
+            .join(Event, Event.id == EventAnalysisJob.event_id)
+            .where(
+                Event.user_id == user.id,
+                EventAnalysisJob.status.in_(("pending_baseline", "queued", "excluded")),
+            )
+            .with_for_update()
+        ).all()
+        for job in pending_jobs:
+            status, status_reason = classify_event_job(baseline, job.event.timestamp, settings.baseline_min_events)
+            job.status = status
+            job.status_reason = status_reason
+            if status == "queued":
+                job.available_at = datetime.now(timezone.utc)
+        self.db.flush()
         return baseline, drift

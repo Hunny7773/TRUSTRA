@@ -74,7 +74,7 @@ class AnalysisWorker:
                     EventAnalysisJob.attempts < EventAnalysisJob.max_attempts,
                     EventAnalysisJob.available_at <= now,
                     or_(
-                        EventAnalysisJob.status == "pending",
+                    EventAnalysisJob.status == "queued",
                         and_(
                             EventAnalysisJob.status == "processing",
                             EventAnalysisJob.locked_at < now - timedelta(seconds=LEASE_SECONDS),
@@ -111,10 +111,23 @@ class AnalysisWorker:
             job.worker_id = None
             if retryable and job.attempts < job.max_attempts:
                 delay = min(300, 2 ** job.attempts)
-                job.status = "pending"
+                job.status = "queued"
                 job.available_at = now + timedelta(seconds=delay)
+                job.status_reason = None
             else:
                 job.status = "failed"
+                job.status_reason = message[:500]
+
+    def _record_outcome(self, job_id: uuid.UUID, status: str, message: str) -> None:
+        with SessionLocal.begin() as db:
+            job = db.scalar(select(EventAnalysisJob).where(EventAnalysisJob.id == job_id).with_for_update())
+            if job is None or job.status != "processing" or job.worker_id != self.worker_id:
+                return
+            job.status = status
+            job.status_reason = message[:500]
+            job.last_error = None
+            job.locked_at = None
+            job.worker_id = None
 
     def process_one(self, job_id: uuid.UUID | None = None) -> bool:
         job = self.claim_one(job_id)
@@ -128,7 +141,10 @@ class AnalysisWorker:
                 db.commit()
             except AnalysisFailure as exc:
                 db.rollback()
-                self._record_failure(job_id, exc.detail, retryable=exc.status_code >= 500)
+                if exc.job_status in {"pending_baseline", "excluded"}:
+                    self._record_outcome(job_id, exc.job_status, exc.detail)
+                else:
+                    self._record_failure(job_id, exc.detail, retryable=exc.status_code >= 500)
             except Exception as exc:
                 db.rollback()
                 self._record_failure(job_id, f"{type(exc).__name__}: {exc}", retryable=True)
@@ -137,7 +153,7 @@ class AnalysisWorker:
                     status_db.execute(
                         update(EventAnalysisJob)
                         .where(EventAnalysisJob.id == job_id, EventAnalysisJob.worker_id == self.worker_id)
-                        .values(status="completed", completed_at=datetime.now(timezone.utc), locked_at=None, worker_id=None, last_error=None)
+                        .values(status="completed", completed_at=datetime.now(timezone.utc), locked_at=None, worker_id=None, last_error=None, status_reason=None)
                     )
         return True
 

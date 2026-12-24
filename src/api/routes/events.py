@@ -60,6 +60,7 @@ def serialize_event(event) -> EventResponse:
         ingested_at=event.ingested_at,
         analysis_status=event.analysis_job.status if event.analysis_job else ("completed" if assessment is not None else None),
         analysis_attempts=event.analysis_job.attempts if event.analysis_job else 0,
+        analysis_detail=event.analysis_job.status_reason if event.analysis_job else None,
         assessment=(
             {
                 "score": assessment.hybrid_score,
@@ -67,6 +68,7 @@ def serialize_event(event) -> EventResponse:
                 "risk_level": assessment.risk_level,
                 "reasons": [factor.reason for factor in assessment.factors],
                 "model_fingerprint": assessment.model_fingerprint,
+                "baseline_version": assessment.baseline_version,
             }
             if assessment is not None
             else None

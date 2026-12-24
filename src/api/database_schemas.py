@@ -90,6 +90,7 @@ class EventResponse(BaseModel):
     assessment: dict | None = None
     analysis_status: str | None = None
     analysis_attempts: int = 0
+    analysis_detail: str | None = None
 
 
 class EventListResponse(BaseModel):

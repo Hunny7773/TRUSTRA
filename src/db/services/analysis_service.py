@@ -18,10 +18,11 @@ from src.ml.hybrid_inference import HybridRiskInference
 
 
 class AnalysisFailure(Exception):
-    def __init__(self, status_code: int, detail: str):
+    def __init__(self, status_code: int, detail: str, *, job_status: str | None = None):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.job_status = job_status
 
 
 def analyze_stored_event(
@@ -43,6 +44,9 @@ def analyze_stored_event(
             job.status = "completed"
             job.completed_at = job.completed_at or datetime.now(timezone.utc)
             job.locked_at = None
+            job.worker_id = None
+            job.status_reason = None
+            job.last_error = None
         if actor_account_id is not None:
             db.add(AuditLog(actor_account_id=actor_account_id, action="review_event_assessment", resource_type="event", resource_id=str(event.id), audit_metadata={"reused": True}))
         return _result(event, existing, reused=True)
@@ -51,15 +55,18 @@ def analyze_stored_event(
         raise AnalysisFailure(503, "Risk model is not ready.")
 
     user_id = event.user.external_id
-    db_baseline = db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == event.user_id))
+    db_baseline = db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == event.user_id).with_for_update())
     baseline_version = None
     scoring_inference = inference
     if db_baseline is not None:
         if db_baseline.maturity != "mature":
-            raise AnalysisFailure(422, f"Insufficient behavioral history for '{user_id}': {db_baseline.event_count} of the required enrollment events.")
-        source_end = datetime.fromisoformat(db_baseline.profile["last_event_at"])
+            raise AnalysisFailure(422, f"Insufficient behavioral history for '{user_id}': {db_baseline.event_count} of the required enrollment events.", job_status="pending_baseline")
+        try:
+            source_end = datetime.fromisoformat(db_baseline.profile["last_event_at"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AnalysisFailure(422, "The confirmed baseline is missing a valid source-event boundary.", job_status="pending_baseline") from exc
         if event.timestamp <= source_end:
-            raise AnalysisFailure(422, "The event is not later than the baseline's latest source event; future behavior cannot be used to score historical activity.")
+            raise AnalysisFailure(422, "The event is not later than the baseline's latest source event; future behavior cannot be used to score historical activity.", job_status="excluded")
         current_baseline = UserBehaviorBaseline(
             user_id=user_id,
             average_failed_login_ratio=db_baseline.average_failed_login_ratio,
@@ -79,7 +86,7 @@ def analyze_stored_event(
         )
         baseline_version = db_baseline.baseline_version
     else:
-        raise AnalysisFailure(422, f"No confirmed database baseline exists for user '{user_id}'. Enroll a production baseline before analysis.")
+        raise AnalysisFailure(422, f"No confirmed database baseline exists for user '{user_id}'. Enroll a production baseline before analysis.", job_status="pending_baseline")
 
     history_rows = db.scalars(
         select(Event)
@@ -132,6 +139,8 @@ def analyze_stored_event(
         job.status = "completed"
         job.completed_at = datetime.now(timezone.utc)
         job.locked_at = None
+        job.worker_id = None
+        job.status_reason = None
         job.last_error = None
     if actor_account_id is not None:
         db.add(AuditLog(actor_account_id=actor_account_id, action="analyze_event", resource_type="event", resource_id=str(event.id)))

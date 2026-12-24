@@ -214,6 +214,32 @@ def valid_payload() -> dict:
     }
 
 
+def test_cors_allows_local_vite_fallback_port():
+    with TestClient(main.app) as client:
+        response = client.options(
+            "/auth/login",
+            headers={
+                "Origin": "http://127.0.0.1:5175",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://127.0.0.1:5175"
+    denied = client.options(
+        "/auth/login",
+        headers={
+            "Origin": "https://untrusted.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert denied.status_code == 400
+    assert "access-control-allow-origin" not in denied.headers
+
+
 def test_health_reports_loaded_model(
     api_client,
 ):
@@ -228,6 +254,9 @@ def test_health_reports_loaded_model(
     assert body["status"] == "ok"
     assert body["service"] == "trustra-api"
     assert body["model_loaded"] is True
+    assert body["database_ready"] is True
+    assert body["schema_ready"] is True
+    assert body["ingestion_ready"] is True
 
 
 def test_model_reports_loaded_configuration(

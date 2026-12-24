@@ -72,7 +72,7 @@ class EventRepository:
             self.db.scalars(
                 base_query
                 .where(*filters)
-                .options(selectinload(Event.user))
+                .options(selectinload(Event.user), selectinload(Event.analysis_job))
                 .order_by(Event.timestamp.desc())
                 .offset((page - 1) * page_size)
                 .limit(page_size)
