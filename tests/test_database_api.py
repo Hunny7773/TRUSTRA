@@ -14,7 +14,9 @@ from src.db.models.risk import RiskAssessment
 from src.db.models.user import User
 from src.db.services.baseline_service import BaselineService
 from src.db.models.user_account import UserAccount
+from src.db.models.analysis_job import EventAnalysisJob
 from src.security.auth import hash_password
+from src.worker.analysis_worker import AnalysisWorker
 
 BASELINE_HEADERS = {"X-TRUSTRA-Baseline-Approval": "test-baseline-token"}
 
@@ -70,6 +72,7 @@ def test_user_and_event_flow():
             assert client.post("/events", json=naive_event).status_code == 422
             event = client.post("/events", json=event_payload)
             assert event.status_code == 201
+            assert event.json()["analysis_status"] == "pending"
             assert client.post("/events", json=event_payload).status_code == 409
             assert event.json()["user_external_id"] == external_id
             related = client.get("/events", params={"event_id": event.json()["id"]})
@@ -89,6 +92,14 @@ def test_analysis_baseline_errors_idempotency_and_alert_review():
             cleanup_user(user_id)
             assert client.post("/users", json={"external_id": user_id, "name": "Analysis Test"}).status_code == 201
             now = datetime.now(timezone.utc).replace(microsecond=0)
+            confirmed_ids = []
+            for offset in range(20, 0, -1):
+                confirmed = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
+                    "timestamp": (now - timedelta(minutes=offset)).isoformat(), "device_id": "device_001", "city": "Ahmedabad", "success": True})
+                assert confirmed.status_code == 201
+                confirmed_ids.append(confirmed.json()["id"])
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": confirmed_ids, "reason": "Verified test enrollment baseline"})
+            assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
             earlier = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
                 "timestamp": (now - timedelta(minutes=5)).isoformat(), "device_id": "device_001", "city": "Ahmedabad", "success": True})
             target = client.post("/events", json={"user_external_id": user_id, "event_type": "password_change",
@@ -126,6 +137,12 @@ def test_analysis_baseline_errors_idempotency_and_alert_review():
             no_baseline_event = client.post("/events", json={"user_external_id": other_user, "event_type": "login",
                 "timestamp": now.isoformat(), "device_id": "d", "city": "Somewhere", "success": True})
             assert client.post(f"/events/{no_baseline_event.json()['id']}/analyze").status_code == 422
+            with SessionLocal() as db:
+                job_id = db.query(EventAnalysisJob.id).filter_by(event_id=no_baseline_event.json()["id"]).scalar()
+            assert AnalysisWorker(client.app.state.hybrid_inference, worker_id=f"test-worker-{uuid4().hex}").process_one(job_id)
+            with SessionLocal() as db:
+                failed_job = db.get(EventAnalysisJob, job_id)
+                assert failed_job.status == "failed" and failed_job.attempts == 1
 
             alerts = client.get("/alerts")
             assert alerts.status_code == 200 and any(item["id"] == alert_id for item in alerts.json())
@@ -189,6 +206,44 @@ def test_confirmed_baseline_enrollment_versions_drift_and_poisoning():
             rejected = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": next_ids + [bad.json()["id"], flagged.json()["id"]], "reason": "Reject suspicious activity"}, headers=BASELINE_HEADERS)
             assert rejected.status_code == 422
             assert client.get(f"/users/{user_id}/baseline").json()["version"] == 3
+        finally:
+            cleanup_user(user_id)
+
+
+def test_analysis_worker_completes_job_and_records_model_fingerprint():
+    user_id = f"worker-{uuid4().hex}"
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            assert client.post("/users", json={"external_id": user_id, "name": "Worker Test"}).status_code == 201
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            event_ids = []
+            for offset in range(20, 0, -1):
+                event = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
+                    "timestamp": (now - timedelta(minutes=offset)).isoformat(), "device_id": "known-device", "city": "Ahmedabad", "success": True})
+                assert event.status_code == 201
+                event_ids.append(event.json()["id"])
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": event_ids, "reason": "Confirmed worker test events"})
+            assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
+            target = client.post("/events", json={"user_external_id": user_id, "event_type": "password_change",
+                "timestamp": (now + timedelta(days=1)).replace(hour=2).isoformat(), "device_id": "new-device", "city": "Singapore", "success": False})
+            assert target.status_code == 201
+            with SessionLocal() as db:
+                job_id = db.query(EventAnalysisJob.id).filter_by(event_id=target.json()["id"]).scalar()
+            worker = AnalysisWorker(client.app.state.hybrid_inference, worker_id=f"test-worker-{uuid4().hex}")
+            worker.heartbeat()
+            assert worker.process_one(job_id)
+            with SessionLocal() as db:
+                job = db.get(EventAnalysisJob, job_id)
+                assessment = db.query(RiskAssessment).filter_by(event_id=target.json()["id"]).one()
+                assert job.status == "completed" and job.attempts == 1
+                assert assessment.model_fingerprint == client.app.state.hybrid_inference.artifact_fingerprint
+                assert assessment.is_anomalous is True
+                assert db.query(Alert).filter_by(assessment_id=assessment.id).count() == 1
+            operations = client.get("/operations/analysis")
+            assert operations.status_code == 200
+            assert operations.json()["jobs"]["completed"] >= 1
+            assert len(operations.json()["active_workers"]) >= 1
         finally:
             cleanup_user(user_id)
 

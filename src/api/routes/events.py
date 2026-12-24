@@ -1,5 +1,3 @@
-from datetime import datetime
-from datetime import timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -18,13 +16,9 @@ from src.db.exceptions import (
     UserNotFoundError,
 )
 from src.db.services.event_service import EventService
-from src.data.event import BehavioralEvent
 from src.db.models.event import Event
-from src.db.models.risk import RiskAssessment, RiskFactor
-from src.db.models.alert import Alert
-from src.db.models.baseline import BehaviorBaseline
-from src.features.baseline import UserBehaviorBaseline
-from src.ml.hybrid_inference import HybridRiskInference
+from src.db.models.analysis_job import EventAnalysisJob
+from src.db.services.analysis_service import AnalysisFailure, analyze_stored_event as analyze_event_service
 from src.security.auth import require_ingestion_key, require_roles
 
 
@@ -33,97 +27,18 @@ router = APIRouter(prefix="/events", tags=["Events"])
 
 @router.post("/{event_id}/analyze")
 def analyze_stored_event(event_id: UUID, request: Request, db: Session = Depends(get_db), actor=Depends(require_roles("admin", "analyst"))):
-    event = db.scalar(select(Event).where(Event.id == event_id).with_for_update())
-    if event is None:
-        raise HTTPException(status_code=404, detail="Event not found.")
-    existing = db.scalar(select(RiskAssessment).where(RiskAssessment.event_id == event.id))
-    if existing is not None:
-        from src.db.models.audit_log import AuditLog
-        db.add(AuditLog(actor_account_id=actor.id, action="review_event_assessment", resource_type="event", resource_id=str(event.id), audit_metadata={"reused": True}))
-        db.commit()
-        return {"event_id": str(event.id), "user_id": event.user.external_id,
-                "hybrid_score": existing.hybrid_score, "threshold": existing.threshold,
-                "decision": existing.decision,
-                "reasons": [factor.reason for factor in existing.factors],
-                "assessment_id": str(existing.id), "baseline_version": existing.baseline_version,
-                "reused": True}
-    inference = getattr(request.app.state, "hybrid_inference", None)
-    if inference is None:
-        raise HTTPException(status_code=503, detail="Risk model is not ready.")
-    user_id = event.user.external_id
-    db_baseline = db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == event.user_id))
-    baseline_version = None
-    scoring_inference = inference
-    if db_baseline is not None:
-        if db_baseline.maturity != "mature":
-            raise HTTPException(status_code=422, detail=f"Insufficient behavioral history for '{user_id}': {db_baseline.event_count} of the required enrollment events.")
-        source_end = datetime.fromisoformat(db_baseline.profile["last_event_at"])
-        if event.timestamp <= source_end:
-            raise HTTPException(status_code=422, detail="The event is not later than the baseline's latest source event; future behavior cannot be used to score historical activity.")
-        current_baseline = UserBehaviorBaseline(
-            user_id=user_id,
-            average_failed_login_ratio=db_baseline.average_failed_login_ratio,
-            average_location_anomaly=db_baseline.average_location_anomaly,
-            known_devices=set(db_baseline.known_devices),
-            known_locations=set(db_baseline.known_locations),
-            usual_hours=set(db_baseline.usual_hours),
-            event_type_rates=db_baseline.profile.get("event_type_rates", {}),
-        )
-        baselines = dict(inference.baselines)
-        baselines[user_id] = current_baseline
-        scoring_inference = HybridRiskInference(
-            ml_inference=inference.ml_inference,
-            fusion=inference.fusion,
-            baselines=baselines,
-            risk_engine=inference.risk_engine,
-        )
-        baseline_version = db_baseline.baseline_version
-    elif user_id not in inference.baselines:
-        raise HTTPException(status_code=422, detail=f"No model baseline exists for user '{user_id}'.")
-
-    history_rows = db.scalars(
-        select(Event)
-        .where(Event.user_id == event.user_id, Event.timestamp < event.timestamp)
-        .order_by(Event.timestamp)
-    ).all()
-
-    def to_domain(row: Event) -> BehavioralEvent:
-        return BehavioralEvent(
-            user_id=user_id,
-            event_type=row.event_type,
-            timestamp=row.timestamp.astimezone(timezone.utc),
-            device_id=row.device_id or "unknown",
-            location=row.city or row.country or "unknown",
-            success=row.success,
-        )
-
     try:
-        result = scoring_inference.predict_event(to_domain(event), [to_domain(row) for row in history_rows])
-    except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    assessment = RiskAssessment(
-        event_id=event.id,
-        user_id=event.user_id,
-        ml_score=result.ml_anomaly_score,
-        behavioral_score=result.behavioral_score,
-        behavioral_deviation=result.behavioral_deviation,
-        hybrid_score=result.fused_score,
-        threshold=result.threshold,
-        risk_level=result.behavioral_level,
-        is_anomalous=result.is_anomalous,
-        decision="ANOMALOUS" if result.is_anomalous else "NORMAL",
-        baseline_version=baseline_version,
-    )
-    assessment.factors = [RiskFactor(factor_type="behavior", reason=reason) for reason in result.reasons]
-    db.add(assessment)
-    from src.db.models.audit_log import AuditLog
-    db.add(AuditLog(actor_account_id=actor.id, action="analyze_event", resource_type="event", resource_id=str(event.id)))
-    if result.is_anomalous:
-        db.flush()
-        db.add(Alert(assessment_id=assessment.id, user_id=event.user_id, title=f"{result.behavioral_level} risk: {event.event_type}", description="; ".join(result.reasons)[:1000], severity=result.behavioral_level, status="open"))
-    db.commit()
-    return {"event_id": str(event.id), "user_id": user_id, "hybrid_score": result.fused_score, "threshold": result.threshold, "decision": assessment.decision, "reasons": list(result.reasons), "assessment_id": str(assessment.id), "baseline_version": baseline_version, "reused": False}
+        result = analyze_event_service(
+            db,
+            event_id,
+            getattr(request.app.state, "hybrid_inference", None),
+            actor_account_id=actor.id,
+        )
+        db.commit()
+        return result
+    except AnalysisFailure as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 def serialize_event(event) -> EventResponse:
@@ -143,12 +58,15 @@ def serialize_event(event) -> EventResponse:
         success=event.success,
         payload=event.payload,
         ingested_at=event.ingested_at,
+        analysis_status=event.analysis_job.status if event.analysis_job else ("completed" if assessment is not None else None),
+        analysis_attempts=event.analysis_job.attempts if event.analysis_job else 0,
         assessment=(
             {
                 "score": assessment.hybrid_score,
                 "decision": assessment.decision,
                 "risk_level": assessment.risk_level,
                 "reasons": [factor.reason for factor in assessment.factors],
+                "model_fingerprint": assessment.model_fingerprint,
             }
             if assessment is not None
             else None
@@ -169,6 +87,8 @@ def ingest_event(
     try:
         event = EventService(db).ingest(payload.model_dump())
         db.refresh(event, ["user"])
+        job = db.scalar(select(EventAnalysisJob).where(EventAnalysisJob.event_id == event.id))
+        event.analysis_job = job
         return serialize_event(event)
     except UserNotFoundError:
         raise HTTPException(

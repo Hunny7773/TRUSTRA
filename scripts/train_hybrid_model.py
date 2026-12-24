@@ -1,27 +1,43 @@
 from __future__ import annotations
 
+import argparse
+import sys
 from pathlib import Path
 
 import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.ml.artifacts import save_trustra_artifact
 from src.ml.hybrid_training import train_hybrid_model
 
 
-TRAIN_PATH = Path(
-    "data/processed/train.csv"
-)
+TRAIN_PATH = PROJECT_ROOT / "data" / "processed" / "train.csv"
 
-VALIDATION_PATH = Path(
-    "data/processed/validation.csv"
-)
+VALIDATION_PATH = PROJECT_ROOT / "data" / "processed" / "validation.csv"
 
-ARTIFACT_PATH = Path(
-    "artifacts/trustra_model.joblib"
-)
+ARTIFACT_PATH = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Train the TRUSTRA hybrid model.")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=ARTIFACT_PATH,
+        help=f"Output artifact path (default: {ARTIFACT_PATH}).",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing artifact at --output.",
+    )
+    args = parser.parse_args()
+    output_path = args.output
+    if output_path.exists() and not args.overwrite:
+        parser.error(f"Output already exists: {output_path}. Choose a new path or pass --overwrite.")
+
     print("=" * 90)
     print("TRUSTRA HYBRID MODEL TRAINING")
     print("=" * 90)
@@ -137,7 +153,7 @@ def main() -> None:
     print("\nSaving TRUSTRA artifact...")
 
     artifact_path = save_trustra_artifact(
-        ARTIFACT_PATH,
+        output_path,
         random_forest=result.random_forest,
         score_fusion=result.score_fusion,
         baselines=dict(result.baselines),

@@ -33,6 +33,7 @@ class RiskAssessment(Base):
         UUID(as_uuid=True),
         ForeignKey("model_versions.id", ondelete="SET NULL"),
     )
+    model_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     baseline_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ml_score: Mapped[float] = mapped_column(Float, nullable=False)
     behavioral_score: Mapped[float] = mapped_column(Float, nullable=False)

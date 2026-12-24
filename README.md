@@ -110,13 +110,64 @@ npm.cmd run lint
 npm.cmd run build
 ```
 
+## Train and evaluate the hybrid model
+
+From the repository root, the trainer uses only the frozen train and validation splits and refuses to overwrite an existing artifact unless `--overwrite` is explicit. Use a separate output path to review a candidate:
+
+```powershell
+cd C:\Users\Jayvardhan\Desktop\Projects\trustra
+.\.venv\Scripts\python.exe scripts\train_hybrid_model.py --output artifacts\trustra_model-candidate.joblib
+```
+
+Evaluate the train/validation-selected configuration on the untouched chronological test split:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_hybrid_risk.py
+```
+
+The test split is used only for the final report, never for model or threshold selection. Compare candidate test metrics with the current artifact before replacing it.
+
 ## API workflow
 
 1. `POST /users` registers an account.
-2. `POST /events` stores an event when the producer supplies `X-TRUSTRA-Ingestion-Key`.
-3. `POST /events/{event_id}/analyze` scores the stored event using only earlier events for the same user and saves its assessment and (when anomalous) one alert. Repeating the call returns the saved assessment.
+2. `POST /events` stores an event and a pending analysis job atomically when the producer supplies `X-TRUSTRA-Ingestion-Key`.
+3. The background worker analyzes queued events after they are ingested. `POST /events/{event_id}/analyze` remains available for an authenticated synchronous retry/investigation and returns the saved assessment on repeat calls.
 4. `GET /alerts` lists alerts; `PATCH /alerts/{id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`.
 
-Scoring accepts either a mature PostgreSQL behavioral baseline or a baseline embedded in the model artifact. Authorized analysts can inspect `GET /users/{id}/baseline` and approve enrollment with `POST /users/{id}/baseline/enroll`; the authenticated analyst ID and enrollment reason are written to the audit log. At least 20 confirmed successful events are needed for maturity by default; this threshold is configurable with `BASELINE_MIN_EVENTS`. Failed or already-anomalous events are rejected. Snapshots and source event IDs are preserved in `behavior_baseline_versions`; `GET /users/{id}/baseline/versions` lists them. Drift is reported for analyst review and does not automatically alter alert decisions. A baseline cannot score events at or before its latest source event.
+Stored-event scoring requires a mature PostgreSQL behavioral baseline; synthetic training profiles bundled in the artifact are never treated as production enrollment. Authorized analysts can inspect `GET /users/{id}/baseline` and approve enrollment with `POST /users/{id}/baseline/enroll`; the authenticated analyst ID and enrollment reason are written to the audit log. At least 20 confirmed successful events are needed for maturity by default; this threshold is configurable with `BASELINE_MIN_EVENTS`. Failed or already-anomalous events are rejected. Snapshots and source event IDs are preserved in `behavior_baseline_versions`; `GET /users/{id}/baseline/versions` lists them. Drift is reported for analyst review and does not automatically alter alert decisions. A baseline cannot score events at or before its latest source event.
 
 `GET /auth/accounts` lists accounts for Admins; `PATCH /auth/accounts/{id}` changes role or status without allowing the final active Admin to be removed. `GET /auth/accounts/{id}/sessions` returns session metadata without bearer credentials, and `POST /auth/accounts/{id}/sessions/revoke` revokes active sessions. `GET /audit` is paginated and available to Admins and Analysts. Account, session, user, alert, baseline, and assessment changes are attributed in the audit log.
+
+## Automatic analysis worker
+
+Every successfully ingested event and its `event_analysis_jobs` row are committed in the same PostgreSQL transaction. Run one worker process from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.worker.analysis_worker
+```
+
+The worker claims jobs with PostgreSQL `FOR UPDATE SKIP LOCKED`, records a heartbeat, retries unexpected processing failures with bounded backoff, and recovers jobs whose worker lease expired. Permanent validation or baseline failures are marked failed for review. The existing analyst endpoint remains available and uses the same repeat-safe analysis service. `GET /operations/analysis` reports queue counts, active worker heartbeats, last successful ingestion, and latency over the latest completed jobs. The dashboard refreshes operational data and alerts every 15 seconds; this is polling, not push delivery. Events without a mature confirmed database baseline cannot be scored.
+
+## Windows Security logon producer
+
+`scripts/collect_windows_security.py` reads Windows Security event IDs 4624 and 4625, maps account names to existing monitored identities, and posts normalized login events. It requires permission to read the Security log, an explicit JSON identity map, and `INGESTION_API_KEY` in the process environment. It never creates monitored identities. A local checkpoint is stored under the user profile by default; duplicate event IDs are safe to resend.
+
+Example identity map (replace with real organization mappings in a private file):
+
+```json
+{
+  "ACME\\jane.doe": "employee-1042"
+}
+```
+
+Run it from PowerShell on the Windows host:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_windows_security.py --identity-map $env:USERPROFILE\TRUSTRA\windows-identities.json
+```
+
+The collector has unit tests for normalization and mapping. Live Security-log access, Windows permissions, Task Scheduler operation, and delivery into a running TRUSTRA deployment still require host-side verification. Only login success/failure is currently mapped; other Windows event families are not collected.
+
+## Model artifact delivery
+
+Model artifacts stay outside Git. Clean Docker builds include an empty `artifacts/` directory marker, while the API and worker read the artifact from the mounted model directory. Set `TRUSTRA_MODEL_DIR` to a controlled directory containing the trusted `trustra_model.joblib` before running Compose. `MODEL_ARTIFACT_PATH` can select a different artifact path for direct API or worker startup. Do not replace the active artifact in place without evaluating and reviewing a separate candidate.

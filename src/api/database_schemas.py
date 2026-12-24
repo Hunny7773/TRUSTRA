@@ -88,6 +88,8 @@ class EventResponse(BaseModel):
     payload: dict | None
     ingested_at: datetime
     assessment: dict | None = None
+    analysis_status: str | None = None
+    analysis_attempts: int = 0
 
 
 class EventListResponse(BaseModel):

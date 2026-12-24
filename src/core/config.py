@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
     processed_data_dir: Path = PROJECT_ROOT / "data" / "processed"
     model_dir: Path = PROJECT_ROOT / "models"
+    model_artifact_path: Path = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
 
     database_host: str = "localhost"
     database_port: int = 5432

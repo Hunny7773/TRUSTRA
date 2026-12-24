@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import {
   analyzeEvent, clearStoredSession, createUser, enrollBaseline, getAccount, getAccountSessions,
   getAlerts, getAnalystAccounts, getAuditEntries, getBaseline, getBaselineVersions, getEvents,
-  getHealth, getModel, getUserEvents, getUsers, login, logout, provisionAccount,
+  getAnalysisOperations, getHealth, getModel, getUserEvents, getUsers, login, logout, provisionAccount,
   revokeAccountSessions, updateAlert, updateAnalystAccount, updateUser,
-  type AccountSession, type AlertRow, type AnalystAccount, type AuditEntry, type Baseline,
+  type AccountSession, type AlertRow, type AnalystAccount, type AnalysisOperations, type AuditEntry, type Baseline,
   type BaselineVersion, type DirectoryAccount, type EventRow,
   type HealthResponse, type ModelResponse, type Page, type UserRow,
 } from "./api/trustra";
@@ -42,6 +42,7 @@ export default function App() {
   const [page, setPage] = useState<PageId>("overview");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [model, setModel] = useState<ModelResponse | null>(null);
+  const [operations, setOperations] = useState<AnalysisOperations | null>(null);
   const [usersPage, setUsersPage] = useState<Page<UserRow> | null>(null);
   const [eventsPage, setEventsPage] = useState<Page<EventRow> | null>(null);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
@@ -102,8 +103,34 @@ export default function App() {
       if (!active) return;
       setHealth(h); setModel(m); setUsersPage(u); setEventsPage(e); setAlerts(a); setAlertRows(a);
     }).catch((err: unknown) => { if (active) setError(messageOf(err)); });
+    getAnalysisOperations().then((value) => { if (active) setOperations(value); }).catch(() => { if (active) setOperations(null); });
     return () => { active = false; };
   }, [account]);
+
+  useEffect(() => {
+    if (!account) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const [nextHealth, nextModel] = await Promise.all([getHealth(), getModel()]);
+        if (!active) return;
+        setHealth(nextHealth); setModel(nextModel);
+        getAnalysisOperations().then((value) => { if (active) setOperations(value); }).catch(() => { if (active) setOperations(null); });
+        if (page === "events" || page === "assessments") {
+          const nextEvents = await getEvents(eventPage, { user: eventUserFilter, type: eventTypeFilter, eventId: eventIdFilter, assessed: page === "assessments" });
+          if (active) setEventsPage(nextEvents);
+        }
+        if (page === "overview" || page === "alerts") {
+          const nextAlerts = await getAlerts(alertStatus);
+          if (active) setAlertRows(nextAlerts);
+          const allAlerts = await getAlerts();
+          if (active) setAlerts(allAlerts);
+        }
+      } catch (err) { if (active) setError(messageOf(err)); }
+    };
+    const interval = window.setInterval(() => void refresh(), 15000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [account, alertStatus, eventIdFilter, eventPage, eventTypeFilter, eventUserFilter, page]);
 
   useEffect(() => {
     if (!account || page !== "users") return;
@@ -297,7 +324,7 @@ export default function App() {
 
   const renderPage = (): ReactNode => {
     switch (page) {
-      case "overview": return <Overview health={health} model={model} users={usersPage} events={eventsPage} alerts={alerts} openAlerts={openAlerts} onNavigate={navigatePage} onEvent={setSelectedEvent} />;
+      case "overview": return <Overview health={health} model={model} operations={operations} users={usersPage} events={eventsPage} alerts={alerts} openAlerts={openAlerts} onNavigate={navigatePage} onEvent={setSelectedEvent} />;
       case "users": return <UsersView users={visibleUsers} total={usersPage?.total ?? 0} page={userPage} pageSize={usersPage?.page_size ?? 50} status={userStatus} search={userSearch} role={account.role} onStatus={setUserStatus} onSearch={setUserSearch} onPage={setUserPage} onOpen={openUser} onDeactivate={async (user) => {
         if (!window.confirm(`Deactivate monitored user ${user.name}?`)) return;
         try { await updateUser(user.external_id, { status: "inactive" }); setUsersPage(await getUsers(userPage, userStatus)); setNotice("Monitored user deactivated."); }
@@ -353,8 +380,8 @@ export default function App() {
   </div>;
 }
 
-function Overview({ health, model, users, events, alerts, openAlerts, onNavigate, onEvent }: {
-  health: HealthResponse | null; model: ModelResponse | null; users: Page<UserRow> | null; events: Page<EventRow> | null; alerts: AlertRow[]; openAlerts: number;
+function Overview({ health, model, operations, users, events, alerts, openAlerts, onNavigate, onEvent }: {
+  health: HealthResponse | null; model: ModelResponse | null; operations: AnalysisOperations | null; users: Page<UserRow> | null; events: Page<EventRow> | null; alerts: AlertRow[]; openAlerts: number;
   onNavigate: (page: PageId) => void; onEvent: (event: EventRow) => void;
 }) {
   const scored = (events?.items ?? []).filter((event) => event.assessment);
@@ -379,6 +406,7 @@ function Overview({ health, model, users, events, alerts, openAlerts, onNavigate
       </Panel>
       <Panel title="Detection status" subtitle="Active model configuration"><div className="status-list"><StatusLine label="API service" value={health?.status === "ok" ? "Operational" : "Unavailable"} tone={health?.status === "ok" ? "green" : "red"} /><StatusLine label="Artifact loaded" value={model?.model_loaded ? "Yes" : "No"} tone={model?.model_loaded ? "green" : "red"} /><StatusLine label="Fusion threshold" value={model?.fusion?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="RF threshold" value={model?.random_forest?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="Baseline users in artifact" value={model?.baseline_users?.toString() ?? "—"} /><StatusLine label="Service checked" value={health ? formatDate(health.timestamp) : "—"} /></div><button className="button button-secondary full-button" onClick={() => onNavigate("model")}>Runtime details <Icon name="arrow" /></button></Panel>
     </div>
+    <Panel title="Analysis pipeline" subtitle="Queue and worker status reported by PostgreSQL"><div className="status-list"><StatusLine label="Awaiting analysis" value={operations?.jobs.pending.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.pending ? "amber" : "green"} /><StatusLine label="Currently processing" value={operations?.jobs.processing.toLocaleString() ?? "Unavailable"} /><StatusLine label="Failed jobs" value={operations?.jobs.failed.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.failed ? "red" : "green"} /><StatusLine label="Active workers" value={operations ? operations.active_workers.length.toString() : "Unavailable"} tone={operations?.active_workers.length ? "green" : "amber"} /><StatusLine label="Mean / p95 latency" value={operations?.completed_latency_ms.sample_size ? `${operations.completed_latency_ms.average?.toFixed(0)} / ${operations.completed_latency_ms.p95?.toFixed(0)} ms` : "No completed samples"} /><StatusLine label="Last successful ingestion" value={operations?.last_successful_ingestion_at ? formatDate(operations.last_successful_ingestion_at) : "No events received"} /></div></Panel>
     <div className="overview-grid overview-grid-lower"><Panel title="Recent suspicious activity" subtitle="Anomalous assessments in the latest event sample" action={<button className="text-button" onClick={() => onNavigate("assessments")}>All assessments <Icon name="arrow" /></button>}>
       {suspicious.length ? <div className="compact-list">{suspicious.slice(0, 5).map((event) => <button className="activity-row" key={event.id} onClick={() => onEvent(event)}><span className="activity-mark danger"><Icon name="warning" /></span><span className="activity-main"><strong>{event.event_type}</strong><small>{event.user_external_id} · {event.city ?? event.country ?? "Location unavailable"}</small></span><span className="activity-score">{scoreText(event.assessment?.score)}</span><span className="activity-date">{formatDate(event.timestamp)}</span><Icon name="arrow" /></button>)}</div> : <EmptyState title="No anomalous assessments found" detail="This reflects assessed events in the current API sample. Unassessed activity is not included." />}
     </Panel><Panel title="Alert queue" subtitle="Current alerts from the API" action={<button className="text-button" onClick={() => onNavigate("alerts")}>Open queue <Icon name="arrow" /></button>}>{alerts.length ? <div className="compact-list">{alerts.slice(0, 5).map((alert) => <div className="queue-row" key={alert.id}><span className={`severity-dot ${toneFor(alert.severity)}`} /><div className="activity-main"><strong>{alert.title}</strong><small>{alert.user_id} · {alert.event_type}</small></div><Pill tone={toneFor(alert.status)}>{alert.status}</Pill><span className="queue-score">{scoreText(alert.score)}</span></div>)}</div> : <EmptyState title="No alerts returned" detail="Alerts are created when a stored event assessment is anomalous." />}</Panel></div>

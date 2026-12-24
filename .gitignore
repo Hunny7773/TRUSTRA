@@ -8,6 +8,7 @@ __pycache__/
 # Testing / coverage
 .pytest_cache/
 .pytest-tmp/
+.pytest-*/
 .coverage
 htmlcov/
 

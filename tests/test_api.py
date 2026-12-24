@@ -14,6 +14,8 @@ from src.ml.random_forest_baseline import RandomForestBaseline
 from src.ml.score_fusion import ScoreFusion
 from src.db.database import SessionLocal
 from src.db.models.user_account import UserAccount
+from src.db.models.user import User
+from src.db.models.baseline import BehaviorBaseline
 from src.security.auth import hash_password
 
 
@@ -146,6 +148,20 @@ def api_client(
     with SessionLocal() as db:
         account = UserAccount(email=email, password_hash=hash_password("api-test-password-123"), role="analyst")
         db.add(account)
+        db.query(User).filter_by(external_id="user_001").delete()
+        monitored_user = User(external_id="user_001", name="API baseline test user")
+        db.add(monitored_user)
+        db.flush()
+        db.add(BehaviorBaseline(
+            user_id=monitored_user.id,
+            known_devices=["device_001"],
+            known_locations=["Ahmedabad"],
+            usual_hours=[10],
+            event_count=30,
+            baseline_version=1,
+            maturity="mature",
+            profile={"last_event_at": "2026-08-10T09:00:00+00:00", "event_type_rates": {"login": 0.8, "file_access": 0.2}},
+        ))
         db.commit()
         account_id = account.id
 
@@ -157,6 +173,7 @@ def api_client(
     finally:
         with SessionLocal() as db:
             db.query(UserAccount).filter_by(id=account_id).delete()
+            db.query(User).filter_by(external_id="user_001").delete()
             db.commit()
 
 
@@ -340,7 +357,7 @@ def test_unknown_user_returns_404(
     )
 
     assert response.status_code == 404
-    assert "No baseline exists" in (
+    assert "Monitored user not found" in (
         response.json()["detail"]
     )
 

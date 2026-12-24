@@ -58,6 +58,12 @@ class Event(Base):
         back_populates="event",
         uselist=False,
     )
+    analysis_job = relationship(
+        "EventAnalysisJob",
+        back_populates="event",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (
         UniqueConstraint(

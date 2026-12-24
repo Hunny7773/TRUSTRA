@@ -8,6 +8,7 @@ from src.db.exceptions import (
     UserNotFoundError,
 )
 from src.db.models.event import Event
+from src.db.models.analysis_job import EventAnalysisJob
 from src.db.repositories.event_repository import EventRepository
 from src.db.repositories.user_repository import UserRepository
 
@@ -55,6 +56,8 @@ class EventService:
 
         try:
             self.events.add(event)
+            self.db.flush()
+            self.db.add(EventAnalysisJob(event_id=event.id))
             if user.last_seen_at is None or event.timestamp > user.last_seen_at:
                 user.last_seen_at = event.timestamp
             self.db.commit()

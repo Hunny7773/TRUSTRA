@@ -41,8 +41,11 @@ services:
       DATABASE_PASSWORD: ${TRUSTRA_LOCAL_DB_PASSWORD:?Set TRUSTRA_LOCAL_DB_PASSWORD in the private .env file}
       INGESTION_API_KEY: ${TRUSTRA_LOCAL_INGESTION_API_KEY:?Set TRUSTRA_LOCAL_INGESTION_API_KEY in the private .env file}
       BASELINE_APPROVAL_TOKEN: ${TRUSTRA_LOCAL_BASELINE_APPROVAL_TOKEN:-}
+      MODEL_ARTIFACT_PATH: /models/trustra_model.joblib
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - ${TRUSTRA_MODEL_DIR:-./artifacts}:/models:ro
     depends_on:
       db:
         condition: service_healthy
@@ -58,6 +61,26 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
+    restart: unless-stopped
+
+  worker:
+    build: .
+    environment:
+      ENVIRONMENT: development
+      DATABASE_HOST: db
+      DATABASE_PORT: 5432
+      DATABASE_NAME: trustra_test
+      DATABASE_USER: ${TRUSTRA_LOCAL_DB_USER:-trustra_local}
+      DATABASE_PASSWORD: ${TRUSTRA_LOCAL_DB_PASSWORD:?Set TRUSTRA_LOCAL_DB_PASSWORD in the private .env file}
+      MODEL_ARTIFACT_PATH: /models/trustra_model.joblib
+    volumes:
+      - ${TRUSTRA_MODEL_DIR:-./artifacts}:/models:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "src.worker.analysis_worker"]
     restart: unless-stopped
 
 volumes:

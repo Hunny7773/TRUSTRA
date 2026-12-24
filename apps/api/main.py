@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+import hashlib
+from sqlalchemy import select
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,27 +15,31 @@ from src.api.routes.user_events import router as user_events_router
 from src.api.routes.users import router as users_router
 from src.api.routes.auth import router as auth_router
 from src.api.routes.audit import router as audit_router
+from src.api.routes.operations import router as operations_router
 from apps.api.schemas import RiskAnalysisRequest, RiskAnalysisResponse
 from src.ml.artifacts import load_trustra_artifact
 from src.ml.hybrid_inference import HybridRiskInference
 from src.ml.inference import RandomForestInference
 from src.security.auth import require_roles
 from src.db.database import get_db
+from src.core.config import settings
 from src.db.models.audit_log import AuditLog
 from src.db.models.user_account import UserAccount
+from src.db.models.user import User
+from src.db.models.baseline import BehaviorBaseline
+from src.features.baseline import UserBehaviorBaseline
 from sqlalchemy.orm import Session
 
 
 APP_VERSION = "0.1.0"
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-ARTIFACT_PATH = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
+ARTIFACT_PATH = settings.model_artifact_path
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     artifact = load_trustra_artifact(ARTIFACT_PATH)
+    artifact_fingerprint = hashlib.sha256(ARTIFACT_PATH.read_bytes()).hexdigest()
 
     ml_inference = RandomForestInference(
         artifact["random_forest"]
@@ -49,6 +54,7 @@ async def lifespan(app: FastAPI):
     app.state.artifact = artifact
     app.state.ml_inference = ml_inference
     app.state.hybrid_inference = hybrid_inference
+    hybrid_inference.artifact_fingerprint = artifact_fingerprint
     app.state.ready = True
 
     yield
@@ -79,6 +85,7 @@ app.add_middleware(
 app.include_router(users_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
+app.include_router(operations_router)
 app.include_router(events_router)
 app.include_router(user_events_router)
 app.include_router(alerts_router)
@@ -95,11 +102,18 @@ def health(request: Request) -> dict[str, object]:
         )
     )
 
+    from src.db.database import check_database_connection
+    try:
+        database_ready = check_database_connection()
+    except Exception:
+        database_ready = False
+
     return {
-        "status": "ok" if ready else "starting",
+        "status": "ok" if ready and database_ready else ("starting" if not ready else "degraded"),
         "service": "trustra-api",
         "version": APP_VERSION,
         "model_loaded": ready,
+        "database_ready": database_ready,
         "timestamp": datetime.now(
             timezone.utc
         ).isoformat(),
@@ -129,6 +143,7 @@ def model_info(request: Request) -> dict[str, object]:
         "model_loaded": True,
         "artifact_schema_version": artifact["schema_version"],
         "artifact_created_at": artifact["created_at"],
+        "artifact_fingerprint": getattr(hybrid_inference, "artifact_fingerprint", None),
         "random_forest": {
             "threshold": ml_inference.model.threshold,
             "n_estimators": ml_inference.model.model.n_estimators,
@@ -169,6 +184,28 @@ def analyze_risk(
     inference: HybridRiskInference = (
         request.app.state.hybrid_inference
     )
+
+    user = db.scalar(select(User).where(User.external_id == current_event.user_id))
+    if user is None:
+        raise HTTPException(status_code=404, detail="Monitored user not found.")
+    database_baseline = db.scalar(select(BehaviorBaseline).where(BehaviorBaseline.user_id == user.id))
+    if database_baseline is None or database_baseline.maturity != "mature":
+        raise HTTPException(status_code=422, detail="A mature, confirmed database baseline is required for risk analysis.")
+    source_end = datetime.fromisoformat(database_baseline.profile["last_event_at"])
+    if current_event.timestamp <= source_end:
+        raise HTTPException(status_code=422, detail="The event must be later than the baseline's latest source event.")
+    baseline = UserBehaviorBaseline(
+        user_id=current_event.user_id,
+        average_failed_login_ratio=database_baseline.average_failed_login_ratio,
+        average_location_anomaly=database_baseline.average_location_anomaly,
+        known_devices=set(database_baseline.known_devices),
+        known_locations=set(database_baseline.known_locations),
+        usual_hours=set(database_baseline.usual_hours),
+        event_type_rates=database_baseline.profile.get("event_type_rates", {}),
+    )
+    baselines = dict(inference.baselines)
+    baselines[current_event.user_id] = baseline
+    inference = HybridRiskInference(ml_inference=inference.ml_inference, fusion=inference.fusion, baselines=baselines, risk_engine=inference.risk_engine)
 
     try:
         result = inference.predict_event(

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
 
 import numpy as np
 import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.ml.hybrid_training import (
     calculate_behavioral_scores,
@@ -11,17 +16,11 @@ from src.ml.hybrid_training import (
 )
 
 
-TRAIN_PATH = Path(
-    "data/processed/train.csv"
-)
+TRAIN_PATH = PROJECT_ROOT / "data" / "processed" / "train.csv"
 
-VALIDATION_PATH = Path(
-    "data/processed/validation.csv"
-)
+VALIDATION_PATH = PROJECT_ROOT / "data" / "processed" / "validation.csv"
 
-TEST_PATH = Path(
-    "data/processed/test.csv"
-)
+TEST_PATH = PROJECT_ROOT / "data" / "processed" / "test.csv"
 
 
 def classification_metrics(

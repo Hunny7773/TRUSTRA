@@ -43,12 +43,18 @@ Leakage rules
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import sys
 from pathlib import Path
+
+from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
 import pandas as pd
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.ml.evaluation import (
     evaluate_binary_classifier,

@@ -13,7 +13,6 @@ RUN python -m pip install --upgrade pip \
 
 COPY apps ./apps
 COPY src ./src
-COPY artifacts ./artifacts
 COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
 
@@ -21,6 +20,7 @@ RUN useradd \
         --create-home \
         --shell /usr/sbin/nologin \
         trustra \
+    && mkdir -p /app/artifacts \
     && chown -R trustra:trustra /app
 
 USER trustra

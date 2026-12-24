@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import os
+import socket
+import time
+import uuid
+import hashlib
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from src.core.config import settings
+from src.db.database import SessionLocal
+from src.db.models.analysis_job import AnalysisWorkerHeartbeat, EventAnalysisJob
+from src.db.services.analysis_service import AnalysisFailure, analyze_stored_event
+from src.ml.artifacts import load_trustra_artifact
+from src.ml.hybrid_inference import HybridRiskInference
+from src.ml.inference import RandomForestInference
+
+
+POLL_SECONDS = 1.0
+LEASE_SECONDS = 300
+HEARTBEAT_SECONDS = 10
+ARTIFACT_PATH = settings.model_artifact_path
+
+
+def load_inference() -> HybridRiskInference:
+    artifact = load_trustra_artifact(ARTIFACT_PATH)
+    inference = HybridRiskInference(
+        ml_inference=RandomForestInference(artifact["random_forest"]),
+        fusion=artifact["score_fusion"],
+        baselines=artifact["baselines"],
+    )
+    inference.artifact_fingerprint = hashlib.sha256(ARTIFACT_PATH.read_bytes()).hexdigest()
+    return inference
+
+
+class AnalysisWorker:
+    def __init__(self, inference: HybridRiskInference, worker_id: str | None = None):
+        self.inference = inference
+        self.worker_id = worker_id or os.environ.get(
+            "TRUSTRA_WORKER_ID", f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        )
+
+    def heartbeat(self, status: str = "running") -> None:
+        now = datetime.now(timezone.utc)
+        statement = insert(AnalysisWorkerHeartbeat).values(
+            worker_id=self.worker_id,
+            started_at=now,
+            last_seen_at=now,
+            status=status,
+        ).on_conflict_do_update(
+            index_elements=[AnalysisWorkerHeartbeat.worker_id],
+            set_={"last_seen_at": now, "status": status},
+        )
+        with SessionLocal.begin() as db:
+            db.execute(statement)
+
+    def claim_one(self, job_id: uuid.UUID | None = None) -> EventAnalysisJob | None:
+        now = datetime.now(timezone.utc)
+        with SessionLocal() as db:
+            db.execute(
+                update(EventAnalysisJob)
+                .where(
+                    EventAnalysisJob.status == "processing",
+                    EventAnalysisJob.locked_at < now - timedelta(seconds=LEASE_SECONDS),
+                    EventAnalysisJob.attempts >= EventAnalysisJob.max_attempts,
+                )
+                .values(status="failed", locked_at=None, worker_id=None, last_error="Worker lease expired after the final attempt.")
+            )
+            criteria = [
+                    EventAnalysisJob.attempts < EventAnalysisJob.max_attempts,
+                    EventAnalysisJob.available_at <= now,
+                    or_(
+                        EventAnalysisJob.status == "pending",
+                        and_(
+                            EventAnalysisJob.status == "processing",
+                            EventAnalysisJob.locked_at < now - timedelta(seconds=LEASE_SECONDS),
+                        ),
+                    ),
+                ]
+            if job_id is not None:
+                criteria.append(EventAnalysisJob.id == job_id)
+            job = db.scalar(
+                select(EventAnalysisJob)
+                .where(*criteria)
+                .order_by(EventAnalysisJob.created_at, EventAnalysisJob.id)
+                .with_for_update(skip_locked=True)
+                .limit(1)
+            )
+            if job is None:
+                db.commit()
+                return None
+            job.status = "processing"
+            job.attempts += 1
+            job.locked_at = now
+            job.worker_id = self.worker_id
+            db.commit()
+            return job
+
+    def _record_failure(self, job_id: uuid.UUID, message: str, *, retryable: bool) -> None:
+        now = datetime.now(timezone.utc)
+        with SessionLocal.begin() as db:
+            job = db.scalar(select(EventAnalysisJob).where(EventAnalysisJob.id == job_id).with_for_update())
+            if job is None or job.status != "processing" or job.worker_id != self.worker_id:
+                return
+            job.last_error = message[:1000]
+            job.locked_at = None
+            job.worker_id = None
+            if retryable and job.attempts < job.max_attempts:
+                delay = min(300, 2 ** job.attempts)
+                job.status = "pending"
+                job.available_at = now + timedelta(seconds=delay)
+            else:
+                job.status = "failed"
+
+    def process_one(self, job_id: uuid.UUID | None = None) -> bool:
+        job = self.claim_one(job_id)
+        if job is None:
+            return False
+        job_id = job.id
+        event_id = job.event_id
+        with SessionLocal() as db:
+            try:
+                analyze_stored_event(db, event_id, self.inference)
+                db.commit()
+            except AnalysisFailure as exc:
+                db.rollback()
+                self._record_failure(job_id, exc.detail, retryable=exc.status_code >= 500)
+            except Exception as exc:
+                db.rollback()
+                self._record_failure(job_id, f"{type(exc).__name__}: {exc}", retryable=True)
+            else:
+                with SessionLocal.begin() as status_db:
+                    status_db.execute(
+                        update(EventAnalysisJob)
+                        .where(EventAnalysisJob.id == job_id, EventAnalysisJob.worker_id == self.worker_id)
+                        .values(status="completed", completed_at=datetime.now(timezone.utc), locked_at=None, worker_id=None, last_error=None)
+                    )
+        return True
+
+    def run_forever(self) -> None:
+        last_heartbeat = 0.0
+        try:
+            while True:
+                current = time.monotonic()
+                if current - last_heartbeat >= HEARTBEAT_SECONDS:
+                    self.heartbeat()
+                    last_heartbeat = current
+                if not self.process_one():
+                    time.sleep(POLL_SECONDS)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.heartbeat("stopped")
+
+
+def main() -> None:
+    AnalysisWorker(load_inference()).run_forever()
+
+
+if __name__ == "__main__":
+    main()

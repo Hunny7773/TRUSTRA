@@ -1,21 +1,29 @@
-export interface HealthResponse { status: "ok" | "starting"; service: string; version: string; model_loaded: boolean; timestamp: string; }
+export interface HealthResponse { status: "ok" | "starting" | "degraded"; service: string; version: string; model_loaded: boolean; database_ready?: boolean; timestamp: string; }
+export interface AnalysisOperations {
+  checked_at: string; last_successful_ingestion_at: string | null;
+  jobs: { pending: number; processing: number; completed: number; failed: number };
+  completed_latency_ms: { sample_size: number; average: number | null; p95: number | null };
+  active_workers: { worker_id: string; started_at: string; last_seen_at: string }[];
+}
 export interface ModelResponse {
   status: "ready" | "not_ready";
   model_loaded: boolean;
   artifact_schema_version?: string;
   artifact_created_at?: string;
+  artifact_fingerprint?: string;
   random_forest?: { threshold: number; n_estimators: number; max_depth: number | null };
   fusion?: { weights: { random_forest: number; behavioral_risk: number }; threshold: number };
   baseline_users?: number;
 }
 export interface Page<T> { items: T[]; page: number; page_size: number; total: number; }
 export interface UserRow { id: string; external_id: string; name: string; email: string | null; status: string; created_at: string; last_seen_at: string | null; }
-export interface EventAssessment { score: number; decision: string; risk_level: string; reasons: string[]; }
+export interface EventAssessment { score: number; decision: string; risk_level: string; reasons: string[]; model_fingerprint?: string | null; }
 export interface EventRow {
   id: string; user_external_id: string; external_event_id: string | null; source: string; event_type: string;
   timestamp: string; device_id: string | null; ip_address: string | null; country: string | null;
   region: string | null; city: string | null; success: boolean; payload: Record<string, unknown> | null;
   ingested_at: string; assessment: EventAssessment | null;
+  analysis_status?: "pending" | "processing" | "completed" | "failed" | null; analysis_attempts?: number;
 }
 export interface AlertRow {
   id: string; title: string; description: string; severity: string; status: string;
@@ -80,6 +88,7 @@ export async function logout() {
 }
 export function getHealth() { return request<HealthResponse>("/health"); }
 export function getModel() { return request<ModelResponse>("/model"); }
+export function getAnalysisOperations() { return request<AnalysisOperations>("/operations/analysis"); }
 export function getUsers(page = 1, status = "") {
   const query = new URLSearchParams({ page: String(page), page_size: "50" });
   if (status) query.set("status", status);
