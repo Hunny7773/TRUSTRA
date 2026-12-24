@@ -18,6 +18,7 @@ class UserBehaviorBaseline:
     known_locations: set[str] = field(default_factory=set)
 
     usual_hours: set[int] = field(default_factory=set)
+    event_type_rates: dict[str, float] = field(default_factory=dict)
 
     def update(
         self,
@@ -53,6 +54,7 @@ class UserBehaviorBaseline:
         device_id: str | None = None,
         location: str | None = None,
         hour: int | None = None,
+        event_type: str | None = None,
     ) -> float:
         """
         Calculate how far current behavior deviates from the baseline.
@@ -75,6 +77,10 @@ class UserBehaviorBaseline:
         if hour is not None and self.usual_hours:
             if hour not in self.usual_hours:
                 deviations.append(1.0)
+
+        event_type_rates = getattr(self, "event_type_rates", {})
+        if event_type and event_type_rates and event_type not in event_type_rates:
+            deviations.append(1.0)
 
         if not deviations:
             return 0.0

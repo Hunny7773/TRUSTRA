@@ -4,46 +4,37 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from apps.api.schemas import (
-    RiskAnalysisRequest,
-    RiskAnalysisResponse,
-)
-
+from src.api.routes.events import router as events_router
+from src.api.routes.alerts import router as alerts_router
+from src.api.routes.baselines import router as baselines_router
+from src.api.routes.user_events import router as user_events_router
+from src.api.routes.users import router as users_router
+from src.api.routes.auth import router as auth_router
+from src.api.routes.audit import router as audit_router
+from apps.api.schemas import RiskAnalysisRequest, RiskAnalysisResponse
 from src.ml.artifacts import load_trustra_artifact
 from src.ml.hybrid_inference import HybridRiskInference
 from src.ml.inference import RandomForestInference
+from src.security.auth import require_roles
+from src.db.database import get_db
+from src.db.models.audit_log import AuditLog
+from src.db.models.user_account import UserAccount
+from sqlalchemy.orm import Session
 
 
 APP_VERSION = "0.1.0"
 
-PROJECT_ROOT = (
-    Path(__file__)
-    .resolve()
-    .parents[2]
-)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-ARTIFACT_PATH = (
-    PROJECT_ROOT
-    / "artifacts"
-    / "trustra_model.joblib"
-)
+ARTIFACT_PATH = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
 
 
 @asynccontextmanager
-async def lifespan(
-    app: FastAPI,
-):
-    """
-    Load the frozen TRUSTRA artifact once
-    when the API starts.
-    """
-
-    artifact = load_trustra_artifact(
-        ARTIFACT_PATH
-    )
+async def lifespan(app: FastAPI):
+    artifact = load_trustra_artifact(ARTIFACT_PATH)
 
     ml_inference = RandomForestInference(
         artifact["random_forest"]
@@ -67,35 +58,35 @@ async def lifespan(
 
 app = FastAPI(
     title="TRUSTRA API",
-    description=(
-        "Behavioral Threat & Identity Risk Engine API"
-    ),
+    description="Behavioral Threat & Identity Risk Engine API",
     version=APP_VERSION,
     lifespan=lifespan,
 )
 
-
-# ------------------------------------------------------------------
-# Development CORS configuration
-# ------------------------------------------------------------------
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type", "Authorization", "X-TRUSTRA-Ingestion-Key"],
 )
+
+app.include_router(users_router)
+app.include_router(auth_router)
+app.include_router(audit_router)
+app.include_router(events_router)
+app.include_router(user_events_router)
+app.include_router(alerts_router)
+app.include_router(baselines_router)
 
 
 @app.get("/health")
-def health(
-    request: Request,
-) -> dict[str, object]:
-    """Return TRUSTRA API health information."""
-
+def health(request: Request) -> dict[str, object]:
     ready = bool(
         getattr(
             request.app.state,
@@ -105,11 +96,7 @@ def health(
     )
 
     return {
-        "status": (
-            "ok"
-            if ready
-            else "starting"
-        ),
+        "status": "ok" if ready else "starting",
         "service": "trustra-api",
         "version": APP_VERSION,
         "model_loaded": ready,
@@ -120,11 +107,7 @@ def health(
 
 
 @app.get("/model")
-def model_info(
-    request: Request,
-) -> dict[str, object]:
-    """Return metadata about the loaded TRUSTRA model."""
-
+def model_info(request: Request) -> dict[str, object]:
     if not getattr(
         request.app.state,
         "ready",
@@ -136,60 +119,27 @@ def model_info(
         }
 
     artifact = request.app.state.artifact
+    ml_inference = request.app.state.ml_inference
+    hybrid_inference = request.app.state.hybrid_inference
 
-    ml_inference = (
-        request.app.state.ml_inference
-    )
-
-    hybrid_inference = (
-        request.app.state.hybrid_inference
-    )
-
-    fusion_config = (
-        hybrid_inference
-        .fusion
-        .config
-    )
+    fusion_config = hybrid_inference.fusion.config
 
     return {
         "status": "ready",
         "model_loaded": True,
-        "artifact_schema_version": (
-            artifact["schema_version"]
-        ),
-        "artifact_created_at": (
-            artifact["created_at"]
-        ),
+        "artifact_schema_version": artifact["schema_version"],
+        "artifact_created_at": artifact["created_at"],
         "random_forest": {
-            "threshold": (
-                ml_inference
-                .model
-                .threshold
-            ),
-            "n_estimators": (
-                ml_inference
-                .model
-                .model
-                .n_estimators
-            ),
-            "max_depth": (
-                ml_inference
-                .model
-                .model
-                .max_depth
-            ),
+            "threshold": ml_inference.model.threshold,
+            "n_estimators": ml_inference.model.model.n_estimators,
+            "max_depth": ml_inference.model.model.max_depth,
         },
         "fusion": {
-            "weights": dict(
-                fusion_config.weights
-            ),
-            "threshold": (
-                fusion_config.threshold
-            ),
+            "weights": dict(fusion_config.weights),
+            "threshold": fusion_config.threshold,
         },
         "baseline_users": len(
-            hybrid_inference
-            .baselines
+            hybrid_inference.baselines
         ),
     }
 
@@ -201,12 +151,9 @@ def model_info(
 def analyze_risk(
     payload: RiskAnalysisRequest,
     request: Request,
+    db: Session = Depends(get_db),
+    actor: UserAccount = Depends(require_roles("admin", "analyst")),
 ) -> RiskAnalysisResponse:
-    """
-    Analyze one behavioral event using
-    the saved TRUSTRA hybrid inference engine.
-    """
-
     if not getattr(
         request.app.state,
         "ready",
@@ -217,9 +164,7 @@ def analyze_risk(
             detail="TRUSTRA model is not ready.",
         )
 
-    current_event, history = (
-        payload.to_domain_objects()
-    )
+    current_event, history = payload.to_domain_objects()
 
     inference: HybridRiskInference = (
         request.app.state.hybrid_inference
@@ -230,7 +175,6 @@ def analyze_risk(
             current_event,
             history,
         )
-
     except RuntimeError as exc:
         message = str(exc)
 
@@ -245,6 +189,8 @@ def analyze_risk(
             detail=message,
         ) from exc
 
+    db.add(AuditLog(actor_account_id=actor.id, action="analyze_risk", resource_type="monitored_user", resource_id=current_event.user_id, audit_metadata={"event_type": current_event.event_type, "decision": "ANOMALOUS" if result.is_anomalous else "NORMAL"}))
+    db.commit()
     return RiskAnalysisResponse(
         user_id=current_event.user_id,
         event_type=current_event.event_type,

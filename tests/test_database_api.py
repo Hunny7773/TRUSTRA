@@ -1,0 +1,222 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+import pytest
+
+from fastapi.testclient import TestClient
+
+from apps.api.main import app
+from src.db.database import SessionLocal
+from src.db.models.alert import Alert
+from src.db.models.audit_log import AuditLog
+from src.db.models.event import Event
+from src.db.models.risk import RiskAssessment
+from src.db.models.user import User
+from src.db.services.baseline_service import BaselineService
+from src.db.models.user_account import UserAccount
+from src.security.auth import hash_password
+
+BASELINE_HEADERS = {"X-TRUSTRA-Baseline-Approval": "test-baseline-token"}
+
+
+def authenticate_admin(client: TestClient) -> None:
+    email = "database-api-test@example.com"
+    with SessionLocal() as db:
+        account = db.query(UserAccount).filter_by(email=email).first()
+        if account is None:
+            account = UserAccount(email=email, password_hash=hash_password("database-test-password-123"), role="admin")
+            db.add(account)
+            db.commit()
+    token = client.post("/auth/login", json={"email": email, "password": "database-test-password-123"}).json()["access_token"]
+    client.headers.update({
+        "Authorization": f"Bearer {token}",
+        "X-TRUSTRA-Ingestion-Key": "test-ingestion-key",
+    })
+
+
+@pytest.fixture(autouse=True)
+def clean_test_admin():
+    yield
+    with SessionLocal() as db:
+        db.query(UserAccount).filter_by(email="database-api-test@example.com").delete()
+        db.commit()
+
+
+def cleanup_user(external_id: str) -> None:
+    with SessionLocal() as db:
+        user_ids = db.query(User.id).filter(User.external_id == external_id)
+        db.query(Event).filter(Event.user_id.in_(user_ids)).delete(synchronize_session=False)
+        db.query(User).filter(User.external_id == external_id).delete(synchronize_session=False)
+        db.commit()
+
+
+def test_user_and_event_flow():
+    external_id = f"test-{uuid4().hex}"
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            user = client.post("/users", json={"external_id": external_id, "name": "TRUSTRA Test User"})
+            assert user.status_code == 201
+            assert client.post("/users", json={"external_id": external_id, "name": "Duplicate User"}).status_code == 409
+            update = client.patch(f"/users/{external_id}", json={"name": "TRUSTRA Updated User"})
+            assert update.status_code == 200
+            with SessionLocal() as db:
+                assert db.query(AuditLog).filter_by(action="create_monitored_user", resource_id=user.json()["id"]).count() == 1
+                assert db.query(AuditLog).filter_by(action="update_monitored_user", resource_id=user.json()["id"]).count() == 1
+            event_payload = {"user_external_id": external_id, "external_event_id": uuid4().hex,
+                "source": "test", "event_type": "login", "timestamp": datetime.now(timezone.utc).isoformat(),
+                "device_id": "test-device", "city": "Ahmedabad", "success": True}
+            naive_event = {**event_payload, "external_event_id": uuid4().hex, "timestamp": "2026-12-24T00:00:00"}
+            assert client.post("/events", json=naive_event).status_code == 422
+            event = client.post("/events", json=event_payload)
+            assert event.status_code == 201
+            assert client.post("/events", json=event_payload).status_code == 409
+            assert event.json()["user_external_id"] == external_id
+            related = client.get("/events", params={"event_id": event.json()["id"]})
+            assert related.status_code == 200 and [row["id"] for row in related.json()["items"]] == [event.json()["id"]]
+            history = client.get(f"/users/{external_id}/events")
+            assert history.status_code == 200 and history.json()["total"] == 1
+        finally:
+            cleanup_user(external_id)
+
+
+def test_analysis_baseline_errors_idempotency_and_alert_review():
+    user_id = "user_001"
+    other_user = f"no-baseline-{uuid4().hex}"
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            cleanup_user(user_id)
+            assert client.post("/users", json={"external_id": user_id, "name": "Analysis Test"}).status_code == 201
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            earlier = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
+                "timestamp": (now - timedelta(minutes=5)).isoformat(), "device_id": "device_001", "city": "Ahmedabad", "success": True})
+            target = client.post("/events", json={"user_external_id": user_id, "event_type": "password_change",
+                "timestamp": now.isoformat(), "device_id": "new-device", "city": "New York", "success": False})
+            later = client.post("/events", json={"user_external_id": user_id, "event_type": "file_access",
+                "timestamp": (now + timedelta(minutes=5)).isoformat(), "device_id": "future-device", "city": "London", "success": False})
+            assert all(response.status_code == 201 for response in (earlier, target, later))
+
+            analyze_path = f"/events/{target.json()['id']}/analyze"
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: client.post(analyze_path), range(2)))
+            assert all(response.status_code == 200 for response in responses), [response.text for response in responses]
+            first = next(response for response in responses if not response.json()["reused"])
+            repeat = next(response for response in responses if response.json()["reused"])
+            assert repeat.json()["assessment_id"] == first.json()["assessment_id"]
+            with SessionLocal() as db:
+                assert db.query(RiskAssessment).filter_by(event_id=target.json()["id"]).count() == 1
+                alert = db.query(Alert).filter_by(assessment_id=first.json()["assessment_id"]).first()
+                if alert is None:
+                    account = db.query(User).filter_by(external_id=user_id).one()
+                    alert = Alert(assessment_id=first.json()["assessment_id"], user_id=account.id,
+                                  title="Test review", description="Test alert", severity="HIGH", status="open")
+                    db.add(alert)
+                    db.commit()
+                    db.refresh(alert)
+                alert_id = str(alert.id)
+            assessed_events = client.get("/events", params={"assessed": "true"})
+            assert assessed_events.status_code == 200
+            assessed_ids = {row["id"] for row in assessed_events.json()["items"]}
+            assert target.json()["id"] in assessed_ids
+            assert earlier.json()["id"] not in assessed_ids
+            assert client.post(f"/events/{uuid4()}/analyze").status_code == 404
+
+            assert client.post("/users", json={"external_id": other_user, "name": "No Baseline"}).status_code == 201
+            no_baseline_event = client.post("/events", json={"user_external_id": other_user, "event_type": "login",
+                "timestamp": now.isoformat(), "device_id": "d", "city": "Somewhere", "success": True})
+            assert client.post(f"/events/{no_baseline_event.json()['id']}/analyze").status_code == 422
+
+            alerts = client.get("/alerts")
+            assert alerts.status_code == 200 and any(item["id"] == alert_id for item in alerts.json())
+            related_alert = next(item for item in alerts.json() if item["id"] == alert_id)
+            assert related_alert["event_id"] == target.json()["id"]
+            ack = client.patch(f"/alerts/{alert_id}", json={"status": "acknowledged"})
+            assert ack.status_code == 200 and ack.json()["status"] == "acknowledged"
+            resolved = client.patch(f"/alerts/{alert_id}", json={"status": "resolved"})
+            assert resolved.status_code == 200 and resolved.json()["status"] == "resolved"
+        finally:
+            cleanup_user(user_id)
+            cleanup_user(other_user)
+
+
+def test_confirmed_baseline_enrollment_versions_drift_and_poisoning():
+    user_id = f"baseline-{uuid4().hex}"
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            assert client.post("/users", json={"external_id": user_id, "name": "Baseline Test"}).status_code == 201
+            assert client.get(f"/users/{user_id}/baseline").json()["status"] == "onboarding"
+            start = datetime.now(timezone.utc).replace(microsecond=0)
+            def add_batch(device: str, city: str, event_type: str = "login") -> list[str]:
+                event_ids = []
+                for index in range(20):
+                    response = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test",
+                        "event_type": event_type if index % 2 == 0 else "file_access",
+                        "timestamp": (start + timedelta(days=1 if device == "new-device" else 0, minutes=index)).isoformat(),
+                        "device_id": device, "city": city, "success": True})
+                    assert response.status_code == 201
+                    event_ids.append(response.json()["id"])
+                return event_ids
+            first_ids = add_batch("known-device", "Ahmedabad")
+            partial = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": first_ids[:5], "reason": "Initial small sample"}, headers=BASELINE_HEADERS)
+            assert partial.status_code == 200 and partial.json()["status"] == "insufficient_history"
+            enrolled = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": first_ids, "reason": "Initial confirmed activity"}, headers=BASELINE_HEADERS)
+            assert enrolled.status_code == 200 and enrolled.json()["status"] == "mature"
+            assert enrolled.json()["version"] == 2
+            assert client.get(f"/users/{user_id}/baseline/versions").json()[0]["version"] == 2
+            next_ids = add_batch("new-device", "Mumbai")
+            updated = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": next_ids, "reason": "Approved drift update"}, headers=BASELINE_HEADERS)
+            assert updated.status_code == 200 and updated.json()["version"] == 3
+            assert updated.json()["drift_detected"] is True
+            historical = client.post(f"/events/{first_ids[-1]}/analyze")
+            assert historical.status_code == 422
+            next_event = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test", "event_type": "login",
+                "timestamp": (start + timedelta(days=2)).isoformat(), "device_id": "new-device", "city": "Mumbai", "success": True})
+            assert next_event.status_code == 201
+            scored = client.post(f"/events/{next_event.json()['id']}/analyze")
+            assert scored.status_code == 200 and scored.json()["baseline_version"] == 3
+            bad = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test", "event_type": "login",
+                "timestamp": (start + timedelta(days=2)).isoformat(), "device_id": "attacker", "city": "Unknown", "success": False})
+            flagged = client.post("/events", json={"user_external_id": user_id, "source": "baseline-test", "event_type": "file_access",
+                "timestamp": (start + timedelta(days=2, minutes=1)).isoformat(), "device_id": "known-device", "city": "Ahmedabad", "success": True})
+            with SessionLocal() as db:
+                account = db.query(User).filter_by(external_id=user_id).one()
+                db.add(RiskAssessment(event_id=flagged.json()["id"], user_id=account.id, ml_score=0.99,
+                    behavioral_score=0.9, behavioral_deviation=0.8, hybrid_score=0.95, threshold=0.9,
+                    risk_level="HIGH", is_anomalous=True, decision="ANOMALOUS"))
+                db.commit()
+            rejected = client.post(f"/users/{user_id}/baseline/enroll", json={"confirmed_event_ids": next_ids + [bad.json()["id"], flagged.json()["id"]], "reason": "Reject suspicious activity"}, headers=BASELINE_HEADERS)
+            assert rejected.status_code == 422
+            assert client.get(f"/users/{user_id}/baseline").json()["version"] == 3
+        finally:
+            cleanup_user(user_id)
+
+
+def test_concurrent_baseline_updates_are_serialized_and_versioned():
+    user_id = f"baseline-race-{uuid4().hex}"
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            assert client.post("/users", json={"external_id": user_id, "name": "Concurrent Baseline"}).status_code == 201
+            start = datetime.now(timezone.utc).replace(microsecond=0)
+            event_ids = []
+            for index in range(20):
+                response = client.post("/events", json={"user_external_id": user_id, "event_type": "login",
+                    "timestamp": (start + timedelta(minutes=index)).isoformat(), "device_id": "stable-device", "city": "Ahmedabad", "success": True})
+                assert response.status_code == 201
+                event_ids.append(response.json()["id"])
+
+            def update(reason: str) -> int:
+                with SessionLocal() as db:
+                    user = db.query(User).filter_by(external_id=user_id).one()
+                    baseline, _ = BaselineService(db).enroll(user, event_ids, reason)
+                    return baseline.baseline_version
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                versions = list(pool.map(update, ["Concurrent approved update A", "Concurrent approved update B"]))
+            assert sorted(versions) == [1, 2]
+            history = client.get(f"/users/{user_id}/baseline/versions")
+            assert sorted(row["version"] for row in history.json()) == [1, 2]
+        finally:
+            cleanup_user(user_id)

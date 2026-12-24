@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, String, func
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -33,6 +33,7 @@ class RiskAssessment(Base):
         UUID(as_uuid=True),
         ForeignKey("model_versions.id", ondelete="SET NULL"),
     )
+    baseline_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ml_score: Mapped[float] = mapped_column(Float, nullable=False)
     behavioral_score: Mapped[float] = mapped_column(Float, nullable=False)
     behavioral_deviation: Mapped[float] = mapped_column(Float, nullable=False)

@@ -141,6 +141,7 @@ class HybridRiskInference:
             device_id=event.device_id,
             location=event.location,
             hour=event.timestamp.hour,
+            event_type=event.event_type,
         )
 
         behavioral_assessment: RiskAssessment = (
@@ -179,6 +180,12 @@ class HybridRiskInference:
         reasons = list(
             behavioral_assessment.reasons
         )
+
+        baseline_event_rates = getattr(baseline, "event_type_rates", {})
+        if baseline_event_rates and event.event_type not in baseline_event_rates:
+            reasons.append("Event type is absent from the confirmed user baseline.")
+        if baseline.usual_hours and event.timestamp.hour not in baseline.usual_hours:
+            reasons.append("Activity hour is outside the user's confirmed usual hours.")
 
         if ml_result.is_anomalous:
             reasons.append(

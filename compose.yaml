@@ -1,0 +1,64 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: trustra_test
+      POSTGRES_USER: ${TRUSTRA_LOCAL_DB_USER:-trustra_local}
+      POSTGRES_PASSWORD: ${TRUSTRA_LOCAL_DB_PASSWORD:?Set TRUSTRA_LOCAL_DB_PASSWORD in the private .env file}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - trustra_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    environment:
+      ENVIRONMENT: development
+      DATABASE_HOST: db
+      DATABASE_PORT: 5432
+      DATABASE_NAME: trustra_test
+      DATABASE_USER: ${TRUSTRA_LOCAL_DB_USER:-trustra_local}
+      DATABASE_PASSWORD: ${TRUSTRA_LOCAL_DB_PASSWORD:?Set TRUSTRA_LOCAL_DB_PASSWORD in the private .env file}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    build: .
+    environment:
+      ENVIRONMENT: development
+      DATABASE_HOST: db
+      DATABASE_PORT: 5432
+      DATABASE_NAME: trustra_test
+      DATABASE_USER: ${TRUSTRA_LOCAL_DB_USER:-trustra_local}
+      DATABASE_PASSWORD: ${TRUSTRA_LOCAL_DB_PASSWORD:?Set TRUSTRA_LOCAL_DB_PASSWORD in the private .env file}
+      INGESTION_API_KEY: ${TRUSTRA_LOCAL_INGESTION_API_KEY:?Set TRUSTRA_LOCAL_INGESTION_API_KEY in the private .env file}
+      BASELINE_APPROVAL_TOKEN: ${TRUSTRA_LOCAL_BASELINE_APPROVAL_TOKEN:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json,urllib.request; response=urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3); raise SystemExit(0 if json.load(response).get('status')=='ok' else 1)"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  trustra_test_data:

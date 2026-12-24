@@ -12,6 +12,9 @@ from src.features.baseline import UserBehaviorBaseline
 from src.ml.artifacts import save_trustra_artifact
 from src.ml.random_forest_baseline import RandomForestBaseline
 from src.ml.score_fusion import ScoreFusion
+from src.db.database import SessionLocal
+from src.db.models.user_account import UserAccount
+from src.security.auth import hash_password
 
 
 def make_training_dataframe() -> pd.DataFrame:
@@ -139,10 +142,22 @@ def api_client(
         artifact_path,
     )
 
-    with TestClient(
-        main.app
-    ) as client:
-        yield client
+    email = f"api-test-{id(artifact_path)}@example.com"
+    with SessionLocal() as db:
+        account = UserAccount(email=email, password_hash=hash_password("api-test-password-123"), role="analyst")
+        db.add(account)
+        db.commit()
+        account_id = account.id
+
+    try:
+        with TestClient(main.app) as client:
+            token = client.post("/auth/login", json={"email": email, "password": "api-test-password-123"}).json()["access_token"]
+            client.headers.update({"Authorization": f"Bearer {token}"})
+            yield client
+    finally:
+        with SessionLocal() as db:
+            db.query(UserAccount).filter_by(id=account_id).delete()
+            db.commit()
 
 
 def valid_payload() -> dict:

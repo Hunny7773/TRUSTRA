@@ -14,6 +14,10 @@ class Settings(BaseSettings):
 
     risk_threshold: float = 0.70
     high_risk_threshold: float = 0.85
+    baseline_min_events: int = 20
+    baseline_drift_threshold: float = 0.35
+    baseline_approval_token: SecretStr = SecretStr("")
+    ingestion_api_key: SecretStr = SecretStr("")
 
     data_dir: Path = PROJECT_ROOT / "data"
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
