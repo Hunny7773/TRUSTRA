@@ -1,0 +1,1 @@
+"""TRUSTRA FastAPI application package."""

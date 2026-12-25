@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "**/*.py": {
+      "maxDuration": 30,
+      "excludeFiles": "{apps/dashboard/**,data/**,docs/**,notebooks/**,tests/**,artifacts/experiments/**,artifacts/trustra_model-candidate.joblib}"
+    }
+  },
+  "daemons": {
+    "trustra-analysis-worker": {
+      "root": ".",
+      "entrypoint": "deployment/vercel-worker/Dockerfile",
+      "instances": {
+        "sin1": 1
+      }
+    }
+  }
+}

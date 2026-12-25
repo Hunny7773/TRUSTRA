@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     model_dir: Path = PROJECT_ROOT / "models"
     model_artifact_path: Path = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
 
+    database_url: SecretStr = SecretStr("")
+    database_sslmode: str = ""
+    database_pool_size: int = 5
+    database_max_overflow: int = 5
     database_host: str = "localhost"
     database_port: int = 5432
     database_name: str = "trustra"

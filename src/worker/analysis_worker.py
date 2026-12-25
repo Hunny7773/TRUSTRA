@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import signal
 import socket
 import time
 import uuid
-import hashlib
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, or_, select, update
@@ -12,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.db.database import SessionLocal
+from src.db.database import SessionLocal, engine
 from src.db.models.analysis_job import AnalysisWorkerHeartbeat, EventAnalysisJob
 from src.db.services.analysis_service import AnalysisFailure, analyze_stored_event
 from src.ml.artifacts import load_trustra_artifact
@@ -43,6 +44,10 @@ class AnalysisWorker:
         self.worker_id = worker_id or os.environ.get(
             "TRUSTRA_WORKER_ID", f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         )
+        self.shutdown_requested = False
+
+    def request_shutdown(self, *_args) -> None:
+        self.shutdown_requested = True
 
     def heartbeat(self, status: str = "running") -> None:
         now = datetime.now(timezone.utc)
@@ -157,24 +162,35 @@ class AnalysisWorker:
                     )
         return True
 
-    def run_forever(self) -> None:
+    def run_forever(self, *, max_cycles: int | None = None) -> None:
         last_heartbeat = 0.0
+        cycles = 0
         try:
-            while True:
+            while not self.shutdown_requested:
+                if max_cycles is not None and cycles >= max_cycles:
+                    break
+                cycles += 1
                 current = time.monotonic()
                 if current - last_heartbeat >= HEARTBEAT_SECONDS:
                     self.heartbeat()
                     last_heartbeat = current
-                if not self.process_one():
+                if not self.process_one() and not self.shutdown_requested:
                     time.sleep(POLL_SECONDS)
         except KeyboardInterrupt:
-            pass
+            self.shutdown_requested = True
         finally:
-            self.heartbeat("stopped")
+            try:
+                self.heartbeat("stopped")
+            finally:
+                engine.dispose()
 
 
 def main() -> None:
-    AnalysisWorker(load_inference()).run_forever()
+    worker = AnalysisWorker(load_inference())
+    signal.signal(signal.SIGINT, worker.request_shutdown)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, worker.request_shutdown)
+    worker.run_forever()
 
 
 if __name__ == "__main__":

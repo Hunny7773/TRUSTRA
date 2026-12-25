@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "**/*.py": {
+      "maxDuration": 30,
+      "excludeFiles": "{apps/dashboard/**,data/raw/**,data/processed/**,data/experiments/**,docs/**,notebooks/**,scripts/**,tests/**,artifacts/experiments/**,artifacts/trustra_model-candidate.joblib}"
+    }
+  }
+}
