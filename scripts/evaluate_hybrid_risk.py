@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -402,6 +403,68 @@ def main() -> None:
     print(
         "Test used for final observation: YES"
     )
+
+    # ---------------------------------------------------------
+    # 10. Chronological, unseen-user & artifact checks
+    # ---------------------------------------------------------
+    print("\n" + "=" * 90)
+    print("CHRONOLOGICAL, UNSEEN-USER & ARTIFACT INTEGRITY")
+    print("=" * 90)
+    for name, frame in (("TRAIN", training), ("VALIDATION", validation), ("TEST", test)):
+        ts = pd.to_datetime(frame["timestamp"], utc=True)
+        print(f"{name:12s}: {ts.min().isoformat()} -> {ts.max().isoformat()} ({frame['user_id'].nunique()} users)")
+
+    train_max = pd.to_datetime(training["timestamp"], utc=True).max()
+    val_min = pd.to_datetime(validation["timestamp"], utc=True).min()
+    val_max = pd.to_datetime(validation["timestamp"], utc=True).max()
+    test_min = pd.to_datetime(test["timestamp"], utc=True).min()
+    print(f"Chronological order (train<=val<=test): {train_max <= val_min and val_max <= test_min}")
+
+    unseen_users = sorted(set(test["user_id"]) - set(training["user_id"]))
+    print(f"Unseen test users (not in TRAIN)   : {len(unseen_users)}")
+
+    artifact_path = PROJECT_ROOT / "artifacts" / "trustra_model.joblib"
+    if artifact_path.exists():
+        print(f"Saved artifact SHA-256             : {hashlib.sha256(artifact_path.read_bytes()).hexdigest()}")
+
+    # ---------------------------------------------------------
+    # 11. Threshold comparison on TEST
+    # ---------------------------------------------------------
+    print("\n" + "=" * 90)
+    print("THRESHOLD COMPARISON — HYBRID TEST")
+    print("=" * 90)
+    for candidate in sorted({0.80, 0.85, float(fusion_config.threshold), 0.95}):
+        m = classification_metrics(test_y, fused_test_scores, candidate)
+        marker = " [frozen]" if abs(candidate - float(fusion_config.threshold)) < 1e-9 else ""
+        print(
+            f"t={candidate:.2f}{marker:9s} | P={m['precision']:.4f} R={m['recall']:.4f} "
+            f"F1={m['f1']:.4f} | TP={int(m['tp'])} FP={int(m['fp'])} FN={int(m['fn'])}"
+        )
+
+    # ---------------------------------------------------------
+    # 12. Per-user TEST breakdown & FP/FN summary
+    # ---------------------------------------------------------
+    print("\n" + "=" * 90)
+    print("PER-USER PERFORMANCE — HYBRID TEST")
+    print("=" * 90)
+    test_eval = test.copy()
+    test_eval["_pred"] = (fused_test_scores >= fusion_config.threshold).astype(int)
+    for uid, group in test_eval.groupby("user_id"):
+        y_u = group["is_anomalous"].astype(int).to_numpy()
+        p_u = group["_pred"].to_numpy()
+        tp = int(((p_u == 1) & (y_u == 1)).sum())
+        fp = int(((p_u == 1) & (y_u == 0)).sum())
+        fn = int(((p_u == 0) & (y_u == 1)).sum())
+        prec = tp / (tp + fp) if (tp + fp) else 0.0
+        rec = tp / (tp + fn) if (tp + fn) else 0.0
+        f1_u = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+        print(f"{uid:10s} | n={len(group):3d} pos={int(y_u.sum()):2d} | TP={tp:2d} FP={fp:2d} FN={fn:2d} | P={prec:.2f} R={rec:.2f} F1={f1_u:.2f}")
+
+    fp_rows = test_eval[(test_eval["_pred"] == 1) & (test_eval["is_anomalous"] == 0)]
+    fn_rows = test_eval[(test_eval["_pred"] == 0) & (test_eval["is_anomalous"] == 1)]
+    print("\nError breakdown:")
+    print(f"False positives ({len(fp_rows)}): event_types={dict(fp_rows['event_type'].value_counts())}")
+    print(f"False negatives ({len(fn_rows)}): event_types={dict(fn_rows['event_type'].value_counts())}")
 
     print(
         "\nEvaluation completed using "

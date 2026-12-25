@@ -43,3 +43,11 @@ data/processed/*
 # Temporary files
 *.tmp
 *.temp
+
+# Packaging & deployment metadata
+*.egg-info/
+.vercel/
+
+# Generated v2 synthetic data (reproducible via scripts/generate_dataset_v2.py)
+data/experiments/*/behavioral_events_v2.json
+data/experiments/*/*.csv

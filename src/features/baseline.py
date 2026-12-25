@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 from src.features.behavioral_features import BehavioralFeatures
+from src.features.extractor import is_missing_context_value
 
 
 @dataclass
@@ -68,10 +69,10 @@ class UserBehaviorBaseline:
                 - self.average_failed_login_ratio
             )
 
-        if device_id and device_id not in self.known_devices:
+        if device_id and not is_missing_context_value(device_id) and self.known_devices and device_id not in self.known_devices:
             deviations.append(1.0)
 
-        if location and location not in self.known_locations:
+        if location and not is_missing_context_value(location) and self.known_locations and location not in self.known_locations:
             deviations.append(1.0)
 
         if hour is not None and self.usual_hours:

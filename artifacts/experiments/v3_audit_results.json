@@ -1,0 +1,732 @@
+{
+  "fairness_comparison": {
+    "v1_feature_names": [
+      "failed_login_ratio",
+      "new_device",
+      "unusual_hour",
+      "location_anomaly",
+      "sensitive_resource_access",
+      "time_since_previous_event",
+      "recent_event_count",
+      "device_frequency",
+      "location_frequency",
+      "current_event_failed",
+      "event_type_file_access",
+      "event_type_login",
+      "event_type_logout",
+      "event_type_password_change",
+      "event_type_profile_update"
+    ],
+    "v2_feature_names": [
+      "failed_login_ratio",
+      "new_device",
+      "unusual_hour",
+      "location_anomaly",
+      "sensitive_resource_access",
+      "time_since_previous_event",
+      "recent_event_count",
+      "device_frequency",
+      "location_frequency",
+      "current_event_failed",
+      "event_type_api_call",
+      "event_type_file_access",
+      "event_type_login",
+      "event_type_logout",
+      "event_type_password_change",
+      "event_type_privilege_escalation",
+      "event_type_profile_update"
+    ],
+    "v2_unseen_event_types_vs_v1": [
+      "event_type_api_call",
+      "event_type_privilege_escalation"
+    ],
+    "v1_on_v1_test_rf": {
+      "n": 325,
+      "positives": 37,
+      "prevalence": 0.1138,
+      "threshold": 0.43,
+      "accuracy": 0.9108,
+      "precision": 0.6429,
+      "recall": 0.4865,
+      "f1": 0.5538,
+      "f2": 0.5114,
+      "specificity": 0.9653,
+      "fpr": 0.0347,
+      "fnr": 0.5135,
+      "roc_auc": 0.9173,
+      "pr_auc": 0.6019,
+      "alert_rate": 0.0862,
+      "tp": 18,
+      "tn": 278,
+      "fp": 10,
+      "fn": 19
+    },
+    "v1_on_v2_test_rf": {
+      "n": 2199,
+      "positives": 284,
+      "prevalence": 0.1291,
+      "threshold": 0.43,
+      "accuracy": 0.9427,
+      "precision": 0.8185,
+      "recall": 0.7148,
+      "f1": 0.7632,
+      "f2": 0.7334,
+      "specificity": 0.9765,
+      "fpr": 0.0235,
+      "fnr": 0.2852,
+      "roc_auc": 0.9526,
+      "pr_auc": 0.8263,
+      "alert_rate": 0.1128,
+      "tp": 203,
+      "tn": 1870,
+      "fp": 45,
+      "fn": 81
+    },
+    "v2_on_v2_test_rf": {
+      "n": 2199,
+      "positives": 284,
+      "prevalence": 0.1291,
+      "threshold": 0.47,
+      "accuracy": 0.965,
+      "precision": 0.8657,
+      "recall": 0.8627,
+      "f1": 0.8642,
+      "f2": 0.8633,
+      "specificity": 0.9802,
+      "fpr": 0.0198,
+      "fnr": 0.1373,
+      "roc_auc": 0.9857,
+      "pr_auc": 0.941,
+      "alert_rate": 0.1287,
+      "tp": 245,
+      "tn": 1877,
+      "fp": 38,
+      "fn": 39
+    },
+    "v2_on_v1_test_rf": {
+      "n": 325,
+      "positives": 37,
+      "prevalence": 0.1138,
+      "threshold": 0.47,
+      "accuracy": 0.8985,
+      "precision": 0.6667,
+      "recall": 0.2162,
+      "f1": 0.3265,
+      "f2": 0.25,
+      "specificity": 0.9861,
+      "fpr": 0.0139,
+      "fnr": 0.7838,
+      "roc_auc": 0.8146,
+      "pr_auc": 0.48,
+      "alert_rate": 0.0369,
+      "tp": 8,
+      "tn": 284,
+      "fp": 4,
+      "fn": 29
+    },
+    "note": "v1 was trained with all-history known_devices/locations and 5 event_types; v2 with baseline-aware normal-only context and 7 event_types (api_call, privilege_escalation handled by handle_unknown='ignore' in v1)."
+  },
+  "generator_leakage_audit": {
+    "adversarial_val_train_post_enroll_vs_test_roc_auc_mean": 0.7901,
+    "adversarial_val_std": 0.0146,
+    "nuisance_metadata_roc_auc_mean": 0.5354,
+    "nuisance_metadata_std": 0.0204,
+    "role_anomaly_prevalence_post_enroll": {
+      "admin": {
+        "count": 1178,
+        "sum": 154,
+        "mean": 0.1307
+      },
+      "engineer": {
+        "count": 1182,
+        "sum": 154,
+        "mean": 0.1303
+      },
+      "executive": {
+        "count": 1180,
+        "sum": 121,
+        "mean": 0.1025
+      },
+      "finance": {
+        "count": 1182,
+        "sum": 133,
+        "mean": 0.1125
+      },
+      "sales": {
+        "count": 1179,
+        "sum": 141,
+        "mean": 0.1196
+      },
+      "support": {
+        "count": 1179,
+        "sum": 143,
+        "mean": 0.1213
+      }
+    },
+    "user_anomaly_prevalence_min_median_max": [
+      0.0339,
+      0.1149,
+      0.2034
+    ],
+    "feature_means_by_label_post_enroll": {
+      "0": {
+        "new_device": 0.0056,
+        "location_anomaly": 0.0201,
+        "unusual_hour": 0.0404,
+        "recent_event_count": 0.1418,
+        "time_since_previous_event": 501.745
+      },
+      "1": {
+        "new_device": 0.474,
+        "location_anomaly": 0.2234,
+        "unusual_hour": 0.0922,
+        "recent_event_count": 0.8924,
+        "time_since_previous_event": 287.247
+      }
+    }
+  },
+  "loso_all_8_scenarios": {
+    "account_takeover": {
+      "n": 1951,
+      "positives": 36,
+      "prevalence": 0.0185,
+      "threshold": 0.54,
+      "accuracy": 0.9851,
+      "precision": 0.5636,
+      "recall": 0.8611,
+      "f1": 0.6813,
+      "f2": 0.7789,
+      "specificity": 0.9875,
+      "fpr": 0.0125,
+      "fnr": 0.1389,
+      "roc_auc": 0.9932,
+      "pr_auc": 0.5817,
+      "alert_rate": 0.0282,
+      "tp": 31,
+      "tn": 1891,
+      "fp": 24,
+      "fn": 5
+    },
+    "activity_burst": {
+      "n": 1984,
+      "positives": 69,
+      "prevalence": 0.0348,
+      "threshold": 0.51,
+      "accuracy": 0.9556,
+      "precision": 0.2121,
+      "recall": 0.1014,
+      "f1": 0.1373,
+      "f2": 0.1133,
+      "specificity": 0.9864,
+      "fpr": 0.0136,
+      "fnr": 0.8986,
+      "roc_auc": 0.8795,
+      "pr_auc": 0.1951,
+      "alert_rate": 0.0166,
+      "tp": 7,
+      "tn": 1889,
+      "fp": 26,
+      "fn": 62
+    },
+    "privilege_account_change": {
+      "n": 1946,
+      "positives": 31,
+      "prevalence": 0.0159,
+      "threshold": 0.49,
+      "accuracy": 0.9743,
+      "precision": 0.3208,
+      "recall": 0.5484,
+      "f1": 0.4048,
+      "f2": 0.4802,
+      "specificity": 0.9812,
+      "fpr": 0.0188,
+      "fnr": 0.4516,
+      "roc_auc": 0.8663,
+      "pr_auc": 0.3322,
+      "alert_rate": 0.0272,
+      "tp": 17,
+      "tn": 1879,
+      "fp": 36,
+      "fn": 14
+    },
+    "repeated_auth_failure": {
+      "n": 1967,
+      "positives": 52,
+      "prevalence": 0.0264,
+      "threshold": 0.51,
+      "accuracy": 0.9797,
+      "precision": 0.5811,
+      "recall": 0.8269,
+      "f1": 0.6825,
+      "f2": 0.7624,
+      "specificity": 0.9838,
+      "fpr": 0.0162,
+      "fnr": 0.1731,
+      "roc_auc": 0.9289,
+      "pr_auc": 0.7689,
+      "alert_rate": 0.0376,
+      "tp": 43,
+      "tn": 1884,
+      "fp": 31,
+      "fn": 9
+    },
+    "sensitive_access_anomaly": {
+      "n": 1936,
+      "positives": 21,
+      "prevalence": 0.0108,
+      "threshold": 0.59,
+      "accuracy": 0.985,
+      "precision": 0.3571,
+      "recall": 0.4762,
+      "f1": 0.4082,
+      "f2": 0.4464,
+      "specificity": 0.9906,
+      "fpr": 0.0094,
+      "fnr": 0.5238,
+      "roc_auc": 0.983,
+      "pr_auc": 0.2918,
+      "alert_rate": 0.0145,
+      "tp": 10,
+      "tn": 1897,
+      "fp": 18,
+      "fn": 11
+    },
+    "suspicious_session_logout": {
+      "n": 1937,
+      "positives": 22,
+      "prevalence": 0.0114,
+      "threshold": 0.54,
+      "accuracy": 0.9757,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "f2": 0.0,
+      "specificity": 0.9869,
+      "fpr": 0.0131,
+      "fnr": 1.0,
+      "roc_auc": 0.8441,
+      "pr_auc": 0.0875,
+      "alert_rate": 0.0129,
+      "tp": 0,
+      "tn": 1890,
+      "fp": 25,
+      "fn": 22
+    },
+    "unexpected_location": {
+      "n": 1941,
+      "positives": 26,
+      "prevalence": 0.0134,
+      "threshold": 0.42,
+      "accuracy": 0.9794,
+      "precision": 0.0625,
+      "recall": 0.0385,
+      "f1": 0.0476,
+      "f2": 0.0417,
+      "specificity": 0.9922,
+      "fpr": 0.0078,
+      "fnr": 0.9615,
+      "roc_auc": 0.8839,
+      "pr_auc": 0.1216,
+      "alert_rate": 0.0082,
+      "tp": 1,
+      "tn": 1900,
+      "fp": 15,
+      "fn": 25
+    },
+    "unusual_device_sequence": {
+      "n": 1942,
+      "positives": 27,
+      "prevalence": 0.0139,
+      "threshold": 0.49,
+      "accuracy": 0.9784,
+      "precision": 0.3636,
+      "recall": 0.7407,
+      "f1": 0.4878,
+      "f2": 0.6135,
+      "specificity": 0.9817,
+      "fpr": 0.0183,
+      "fnr": 0.2593,
+      "roc_auc": 0.9871,
+      "pr_auc": 0.4832,
+      "alert_rate": 0.0283,
+      "tp": 20,
+      "tn": 1880,
+      "fp": 35,
+      "fn": 7
+    }
+  },
+  "track_b_group_uncertainty": {
+    "f1_ci95": [
+      0.8105,
+      0.8528
+    ],
+    "roc_auc_ci95": [
+      0.965,
+      0.9809
+    ],
+    "pr_auc_ci95": [
+      0.891,
+      0.9261
+    ],
+    "n_users": 60,
+    "n_boot": 400,
+    "macro_user_f1_mean": 0.815,
+    "macro_user_f1_std": 0.1187,
+    "zero_f1_users": []
+  },
+  "track_a_zero_f1_users": [
+    {
+      "user_id": "synth_u016",
+      "role": "support",
+      "n_test": 34,
+      "pos": 2,
+      "fp": 0,
+      "fn": 2,
+      "missed_scenarios": {
+        "unexpected_location": 2
+      }
+    },
+    {
+      "user_id": "synth_u017",
+      "role": "admin",
+      "n_test": 31,
+      "pos": 2,
+      "fp": 0,
+      "fn": 2,
+      "missed_scenarios": {
+        "suspicious_session_logout": 2
+      }
+    },
+    {
+      "user_id": "synth_u057",
+      "role": "finance",
+      "n_test": 33,
+      "pos": 1,
+      "fp": 2,
+      "fn": 1,
+      "missed_scenarios": {
+        "privilege_account_change": 1
+      }
+    },
+    {
+      "user_id": "synth_u058",
+      "role": "support",
+      "n_test": 31,
+      "pos": 1,
+      "fp": 1,
+      "fn": 1,
+      "missed_scenarios": {
+        "unexpected_location": 1
+      }
+    }
+  ],
+  "suspicious_logout_diagnostics": {
+    "suspicious_logout_count": 22,
+    "normal_logout_count": 474,
+    "suspicious_means": {
+      "new_device": 0.7727,
+      "location_anomaly": 0.1818,
+      "unusual_hour": 0.2273,
+      "device_frequency": 0.1134,
+      "location_frequency": 0.4511,
+      "time_since_previous_event": 638.1765,
+      "recent_event_count": 0.0909,
+      "failed_login_ratio": 0.0949,
+      "has_prior_login_4h": 0.0909
+    },
+    "normal_means": {
+      "new_device": 0.0021,
+      "location_anomaly": 0.0148,
+      "unusual_hour": 0.0527,
+      "device_frequency": 0.6876,
+      "location_frequency": 0.6646,
+      "time_since_previous_event": 471.9774,
+      "recent_event_count": 0.1477,
+      "failed_login_ratio": 0.1039,
+      "has_prior_login_4h": 0.23
+    },
+    "suspicious_with_new_dev_or_loc": 19,
+    "suspicious_normal_dev_loc_hour": 3
+  },
+  "benign_travel_diagnostics": {
+    "total_benign_travel": 69,
+    "fp_before": 24,
+    "fp_by_new_device_flag": {
+      "0": {
+        "count": 69,
+        "sum": 24
+      }
+    },
+    "fp_by_unusual_hour_flag": {
+      "0": {
+        "count": 69,
+        "sum": 24
+      }
+    },
+    "fp_mean_score": 0.5691,
+    "context_suppression_test": {
+      "rule": "suppress location-only anomaly when known device, success=True, recent_event_count=0, rf_score<0.85",
+      "benign_travel_fp_before": 24,
+      "benign_travel_fp_after": 10,
+      "overall_tp_before": 245,
+      "overall_tp_after": 237,
+      "overall_fp_before": 38,
+      "overall_fp_after": 24
+    }
+  },
+  "alert_budget_and_incidents": {
+    "n_events": 2199,
+    "n_users": 60,
+    "span_days": 12.19,
+    "user_days": 731.28,
+    "fp_per_1k_events": 17.28,
+    "fp_per_user_day": 0.052,
+    "alerts_per_user_day": 0.387,
+    "total_alerts": 283,
+    "precision_at_k": {
+      "p@50": 1.0,
+      "p@100": 0.99,
+      "p@200": 0.97,
+      "p@300": 0.8433
+    },
+    "recall_at_fpr": {
+      "fpr_0.5pct": {
+        "threshold": 0.7508,
+        "recall": 0.7324,
+        "fp_per_1k": 4.09,
+        "alerts_per_user_day": 0.2967
+      },
+      "fpr_1.0pct": {
+        "threshold": 0.597,
+        "recall": 0.8028,
+        "fp_per_1k": 8.64,
+        "alerts_per_user_day": 0.3378
+      },
+      "fpr_2.0pct": {
+        "threshold": 0.4394,
+        "recall": 0.8697,
+        "fp_per_1k": 17.28,
+        "alerts_per_user_day": 0.3897
+      },
+      "fpr_5.0pct": {
+        "threshold": 0.2152,
+        "recall": 0.9472,
+        "fp_per_1k": 43.2,
+        "alerts_per_user_day": 0.4978
+      }
+    },
+    "incident_level_15m": {
+      "total_incidents": 1960,
+      "positive_incidents": 186,
+      "tp": 154,
+      "fp": 35,
+      "fn": 32,
+      "precision": 0.8148,
+      "recall": 0.828,
+      "f1": 0.8213
+    }
+  },
+  "rf_calibration": {
+    "raw_rf": {
+      "brier": 0.026,
+      "log_loss": 0.1099,
+      "ece_10bin": 0.0345,
+      "bins": [
+        {
+          "bin": "[0.0,0.1]",
+          "n": 1754,
+          "mean_pred": 0.0371,
+          "obs_rate": 0.0057
+        },
+        {
+          "bin": "[0.1,0.2]",
+          "n": 70,
+          "mean_pred": 0.1329,
+          "obs_rate": 0.0429
+        },
+        {
+          "bin": "[0.2,0.3]",
+          "n": 38,
+          "mean_pred": 0.2414,
+          "obs_rate": 0.1842
+        },
+        {
+          "bin": "[0.3,0.4]",
+          "n": 35,
+          "mean_pred": 0.3442,
+          "obs_rate": 0.2571
+        },
+        {
+          "bin": "[0.4,0.5]",
+          "n": 25,
+          "mean_pred": 0.4394,
+          "obs_rate": 0.44
+        },
+        {
+          "bin": "[0.5,0.6]",
+          "n": 30,
+          "mean_pred": 0.5452,
+          "obs_rate": 0.5333
+        },
+        {
+          "bin": "[0.6,0.7]",
+          "n": 18,
+          "mean_pred": 0.6523,
+          "obs_rate": 0.6111
+        },
+        {
+          "bin": "[0.7,0.8]",
+          "n": 25,
+          "mean_pred": 0.756,
+          "obs_rate": 0.76
+        },
+        {
+          "bin": "[0.8,0.9]",
+          "n": 57,
+          "mean_pred": 0.8647,
+          "obs_rate": 0.9123
+        },
+        {
+          "bin": "[0.9,1.0]",
+          "n": 147,
+          "mean_pred": 0.9565,
+          "obs_rate": 0.9932
+        }
+      ]
+    },
+    "platt_calibrated_on_val": {
+      "brier": 0.0248,
+      "log_loss": 0.0911,
+      "ece_10bin": 0.0094,
+      "bins": [
+        {
+          "bin": "[0.0,0.1]",
+          "n": 1823,
+          "mean_pred": 0.012,
+          "obs_rate": 0.0071
+        },
+        {
+          "bin": "[0.1,0.2]",
+          "n": 47,
+          "mean_pred": 0.1462,
+          "obs_rate": 0.1702
+        },
+        {
+          "bin": "[0.2,0.3]",
+          "n": 27,
+          "mean_pred": 0.246,
+          "obs_rate": 0.2963
+        },
+        {
+          "bin": "[0.3,0.4]",
+          "n": 22,
+          "mean_pred": 0.3326,
+          "obs_rate": 0.4545
+        },
+        {
+          "bin": "[0.4,0.5]",
+          "n": 25,
+          "mean_pred": 0.4538,
+          "obs_rate": 0.48
+        },
+        {
+          "bin": "[0.5,0.6]",
+          "n": 13,
+          "mean_pred": 0.5413,
+          "obs_rate": 0.6923
+        },
+        {
+          "bin": "[0.6,0.7]",
+          "n": 15,
+          "mean_pred": 0.6456,
+          "obs_rate": 0.6
+        },
+        {
+          "bin": "[0.7,0.8]",
+          "n": 20,
+          "mean_pred": 0.7607,
+          "obs_rate": 0.8
+        },
+        {
+          "bin": "[0.8,0.9]",
+          "n": 31,
+          "mean_pred": 0.8602,
+          "obs_rate": 0.9032
+        },
+        {
+          "bin": "[0.9,1.0]",
+          "n": 176,
+          "mean_pred": 0.9649,
+          "obs_rate": 0.9716
+        }
+      ]
+    },
+    "isotonic_calibrated_on_val": {
+      "brier": 0.0252,
+      "log_loss": 0.0965,
+      "ece_10bin": 0.0065,
+      "bins": [
+        {
+          "bin": "[0.0,0.1]",
+          "n": 1800,
+          "mean_pred": 0.0079,
+          "obs_rate": 0.0067
+        },
+        {
+          "bin": "[0.1,0.2]",
+          "n": 35,
+          "mean_pred": 0.1549,
+          "obs_rate": 0.0857
+        },
+        {
+          "bin": "[0.2,0.3]",
+          "n": 79,
+          "mean_pred": 0.2466,
+          "obs_rate": 0.2785
+        },
+        {
+          "bin": "[0.3,0.4]",
+          "n": 2,
+          "mean_pred": 0.3319,
+          "obs_rate": 1.0
+        },
+        {
+          "bin": "[0.4,0.5]",
+          "n": 38,
+          "mean_pred": 0.4413,
+          "obs_rate": 0.4737
+        },
+        {
+          "bin": "[0.5,0.6]",
+          "n": 12,
+          "mean_pred": 0.5841,
+          "obs_rate": 0.5833
+        },
+        {
+          "bin": "[0.6,0.7]",
+          "n": 1,
+          "mean_pred": 0.6552,
+          "obs_rate": 1.0
+        },
+        {
+          "bin": "[0.7,0.8]",
+          "n": 20,
+          "mean_pred": 0.7362,
+          "obs_rate": 0.75
+        },
+        {
+          "bin": "[0.8,0.9]",
+          "n": 86,
+          "mean_pred": 0.8877,
+          "obs_rate": 0.9186
+        },
+        {
+          "bin": "[0.9,1.0]",
+          "n": 126,
+          "mean_pred": 0.9815,
+          "obs_rate": 0.9921
+        }
+      ]
+    }
+  }
+}

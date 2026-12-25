@@ -159,6 +159,8 @@ def _row_to_features(
 
 def build_training_baselines(
     training: pd.DataFrame,
+    *,
+    include_event_type_rates: bool = False,
 ) -> dict[str, UserBehaviorBaseline]:
     """
     Build one behavioral baseline per user from TRAINING data only.
@@ -270,6 +272,17 @@ def build_training_baselines(
         raise ValueError(
             "No user baselines could be created from training data."
         )
+
+    if include_event_type_rates:
+        normal_df = data[data["is_anomalous"].astype(int) == 0]
+        for user_id, group in normal_df.groupby("user_id"):
+            uid = str(user_id)
+            if uid in baselines and len(group) > 0:
+                counts = group["event_type"].astype(str).value_counts()
+                total = float(len(group))
+                baselines[uid].event_type_rates = {
+                    str(k): float(v) / total for k, v in counts.items()
+                }
 
     return baselines
 

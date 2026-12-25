@@ -1,0 +1,16 @@
+{
+  "generator_version": "synthetic_v2.0",
+  "seed": 2026,
+  "num_users": 60,
+  "events_per_user": 180,
+  "total_events": 10800,
+  "days": 60,
+  "enrollment_days": 21,
+  "anomalous_ratio_config": 0.08,
+  "anomalous_count": 847,
+  "normal_count": 9953,
+  "positive_prevalence": 0.07842592592592593,
+  "raw_sha256": "afaaa7e4600b5b753b38cda09460eece12722a891385f3eb71d7a1ccb3c02e81",
+  "features_sha256": "592ea41d7a2a3ed765c60f999a71bf9f7bd8dacb7b80141fbdf4fd112b6d9e59",
+  "note": "SYNTHETIC DATA ONLY. Enrollment relies on synthetic normal labels as proxy for analyst approval."
+}
