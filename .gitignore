@@ -51,3 +51,4 @@ data/processed/*
 # Generated v2 synthetic data (reproducible via scripts/generate_dataset_v2.py)
 data/experiments/*/behavioral_events_v2.json
 data/experiments/*/*.csv
+.neon

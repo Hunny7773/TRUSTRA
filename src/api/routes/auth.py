@@ -51,8 +51,10 @@ def directory_account(account: UserAccount, active_sessions: int = 0) -> dict:
 @router.post("/login")
 def login(payload: Login, db: Session = Depends(get_db)):
     account = db.query(UserAccount).filter(UserAccount.email == str(payload.email).lower()).first()
-    if account is None or account.status != "active" or not verify_password(account.password_hash, payload.password):
+    if account is None or not verify_password(account.password_hash, payload.password):
         raise HTTPException(401, "Invalid email or password.")
+    if account.status != "active":
+        raise HTTPException(403, "Your analyst account is disabled. Contact an administrator.")
     account.last_login_at = datetime.now(timezone.utc)
     token = create_session(db, account)
     db.add(AuditLog(actor_account_id=account.id, action="login", resource_type="analyst_account", resource_id=str(account.id)))

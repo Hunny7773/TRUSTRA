@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
-  analyzeEvent, clearStoredSession, createUser, enrollBaseline, getAccount, getAccountSessions,
+  analyzeEvent, ApiError, clearStoredSession, createUser, enrollBaseline, getAccount, getAccountSessions,
   getAlerts, getAnalystAccounts, getAuditEntries, getBaseline, getBaselineVersions, getEvents,
   getAnalysisOperations, getHealth, getModel, getUserEvents, getUsers, login, logout, provisionAccount,
-  revokeAccountSessions, updateAlert, updateAnalystAccount, updateUser,
+  retryAnalysisJobs, revokeAccountSessions, updateAlert, updateAnalystAccount, updateUser,
   type AccountSession, type AlertRow, type AnalystAccount, type AnalysisOperations, type AuditEntry, type Baseline,
   type BaselineVersion, type DirectoryAccount, type EventRow,
   type HealthResponse, type ModelResponse, type Page, type UserRow,
@@ -82,6 +82,7 @@ export default function App() {
   const [sessionLoading, setSessionLoading] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<EventRow | null>(null);
   const [analysisBusy, setAnalysisBusy] = useState(false);
+  const [retryBusy, setRetryBusy] = useState(false);
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [newUser, setNewUser] = useState({ external_id: "", name: "", email: "" });
   const [provisionForm, setProvisionForm] = useState({ email: "", password: "", role: "analyst" as AnalystAccount["role"] });
@@ -92,9 +93,14 @@ export default function App() {
   useEffect(() => {
     let active = true;
     if (!localStorage.getItem("trustra_access_token")) return;
-    getAccount().then((value) => { if (active) setAccount(value); }).catch(() => {
-      clearStoredSession();
-      if (active) setAuthError("Your session has expired. Sign in again.");
+    getAccount().then((value) => { if (active) setAccount(value); }).catch((err: unknown) => {
+      if (!active) return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        clearStoredSession();
+        setAuthError(err.message);
+      } else {
+        setAuthError(messageOf(err));
+      }
     }).finally(() => { if (active) setSessionChecking(false); });
     return () => { active = false; };
   }, []);
@@ -324,13 +330,28 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function handleRetryJobs() {
+    setRetryBusy(true); setError("");
+    try {
+      const result = await retryAnalysisJobs(5, true);
+      const [nextOps, nextEvents, nextAlerts] = await Promise.all([
+        getAnalysisOperations(),
+        getEvents(eventPage, { user: eventUserFilter, type: eventTypeFilter, eventId: eventIdFilter }),
+        getAlerts(alertStatus),
+      ]);
+      setOperations(nextOps); setEventsPage(nextEvents); setAlertRows(nextAlerts);
+      setNotice(`Job batch run: ${result.completed} completed, ${result.requeued} requeued, ${result.failed} failed.`);
+    } catch (err) { setError(messageOf(err)); }
+    finally { setRetryBusy(false); }
+  }
+
   const activeNav = NAV.filter((item) => (!item.admin || account?.role === "admin") && (!item.analyst || account?.role !== "viewer"));
   if (sessionChecking) return <div className="session-screen"><div className="loader-mark"><Icon name="shield" /></div><span>Checking analyst session</span></div>;
   if (!account) return <LoginScreen email={email} password={password} error={authError} busy={authBusy} onEmail={setEmail} onPassword={setPassword} onSubmit={submitLogin} />;
 
   const renderPage = (): ReactNode => {
     switch (page) {
-      case "overview": return <Overview health={health} model={model} operations={operations} users={usersPage} events={eventsPage} alerts={alerts} openAlerts={openAlerts} onNavigate={navigatePage} onEvent={setSelectedEvent} />;
+      case "overview": return <Overview health={health} model={model} operations={operations} users={usersPage} events={eventsPage} alerts={alerts} openAlerts={openAlerts} accountRole={account.role} retryBusy={retryBusy} onRetryJobs={() => void handleRetryJobs()} onNavigate={navigatePage} onEvent={setSelectedEvent} />;
       case "users": return <UsersView users={visibleUsers} total={usersPage?.total ?? 0} page={userPage} pageSize={usersPage?.page_size ?? 50} status={userStatus} search={userSearch} sortKey={userSortKey} sortAscending={userSortAsc} role={account.role} onStatus={(value) => { setUserStatus(value); setUserPage(1); }} onSearch={(value) => { setUserSearch(value); setUserPage(1); }} onSort={(key) => { if (userSortKey === key) setUserSortAsc((value) => !value); else { setUserSortKey(key); setUserSortAsc(true); } setUserPage(1); }} onPage={setUserPage} onOpen={openUser} onDeactivate={async (user) => {
         if (!window.confirm(`Deactivate monitored user ${user.name}?`)) return;
         try { await updateUser(user.external_id, { status: "inactive" }); setUsersPage(await getUsers(userPage, userStatus, userSearch, userSortKey, userSortAsc ? "asc" : "desc")); setNotice("Monitored user deactivated."); }
@@ -353,7 +374,7 @@ export default function App() {
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-symbol"><Icon name="shield" /></div><div><strong>TRUSTRA</strong><small>THREAT INTELLIGENCE</small></div></div>
-      <div className="workspace-chip"><span className={`status-dot ${apiOnline ? "online" : "offline"}`} /> <span>Local workspace</span><span className="workspace-version">{health?.version ?? "—"}</span></div>
+      <div className="workspace-chip"><span className={`status-dot ${apiOnline ? "online" : "offline"}`} /> <span>{health?.environment === "staging" ? "Staging workspace" : "TRUSTRA workspace"}</span><span className="workspace-version">{health?.version ?? "—"}</span></div>
       <nav aria-label="Main navigation" className="side-nav">
         {groups.map((group) => <div className="nav-group" key={group}><p className="nav-label">{group}</p>{activeNav.filter((item) => item.group === group).map((item) => <button key={item.id} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => navigatePage(item.id)}><Icon name={item.icon} /><span>{item.label}</span>{item.id === "alerts" && openAlerts > 0 && <span className="nav-count">{openAlerts}</span>}</button>)}</div>)}
       </nav>
@@ -386,12 +407,14 @@ export default function App() {
   </div>;
 }
 
-function Overview({ health, model, operations, users, events, alerts, openAlerts, onNavigate, onEvent }: {
+function Overview({ health, model, operations, users, events, alerts, openAlerts, accountRole, retryBusy, onRetryJobs, onNavigate, onEvent }: {
   health: HealthResponse | null; model: ModelResponse | null; operations: AnalysisOperations | null; users: Page<UserRow> | null; events: Page<EventRow> | null; alerts: AlertRow[]; openAlerts: number;
-  onNavigate: (page: PageId) => void; onEvent: (event: EventRow) => void;
+  accountRole: AnalystAccount["role"]; retryBusy: boolean; onRetryJobs: () => void; onNavigate: (page: PageId) => void; onEvent: (event: EventRow) => void;
 }) {
   const scored = (events?.items ?? []).filter((event) => event.assessment);
   const suspicious = scored.filter((event) => event.assessment?.decision === "ANOMALOUS");
+  const isFreshWorkspace = users !== null && users.total === 0 && (events?.total ?? 0) === 0;
+  const hasRetryableJobs = (operations?.jobs.queued ?? 0) > 0 || (operations?.jobs.failed ?? 0) > 0;
   const daily = health ? Array.from({ length: 7 }, (_, offset) => {
     const date = new Date(health.timestamp); date.setDate(date.getDate() - (6 - offset));
     const day = date.toDateString();
@@ -400,6 +423,13 @@ function Overview({ health, model, operations, users, events, alerts, openAlerts
   const maxDaily = Math.max(1, ...daily.map((point) => point.count));
   return <div className="stack-lg">
     <div className="overview-intro"><div><h2>Operations at a glance</h2><p>Live posture from the latest records returned by TRUSTRA.</p></div><div className="freshness"><span className={`status-dot ${health?.model_loaded ? "online" : "offline"}`} />{health?.model_loaded ? "Inference service ready" : "Inference service unavailable"}</div></div>
+    {isFreshWorkspace && <Panel title="Welcome to TRUSTRA — empty workspace ready" subtitle="No monitored users or events have been ingested into this database yet." action={<button className="button button-primary" onClick={() => onNavigate("users")}>Open monitored users</button>}>
+      <div className="status-list">
+        <StatusLine label="1. Create monitored user" value="Monitored users → Add monitored user" />
+        <StatusLine label="2. Send events & approve baseline" value="POST /events with X-TRUSTRA-Ingestion-Key · approve ≥ 20 normal events" />
+        <StatusLine label="3. Inspect risk & sequence evidence" value="Events table → click an analyzed event" />
+      </div>
+    </Panel>}
     <div className="metric-grid">
       <Metric label="Monitored identities" value={users?.total.toLocaleString() ?? "—"} icon="users" detail="Registered in TRUSTRA" onClick={() => onNavigate("users")} />
       <Metric label="Event records" value={events?.total.toLocaleString() ?? "—"} icon="activity" detail="All stored events" onClick={() => onNavigate("events")} />
@@ -410,9 +440,13 @@ function Overview({ health, model, operations, users, events, alerts, openAlerts
       <Panel title="Scored activity" subtitle={`Assessed records in the latest ${events?.items.length ?? 0} events returned`} action={<button className="text-button" onClick={() => onNavigate("assessments")}>View assessments <Icon name="arrow" /></button>}>
         {scored.length ? <div className="trend-wrap"><div className="trend-summary"><strong>{scored.length}</strong><span>assessed events in current sample</span><span className="trend-legend"><i /> daily assessed activity</span></div><div className="bar-chart" role="img" aria-label="Daily assessed events in the latest event sample">{daily.map((point) => <div key={point.label} className="bar-column"><span>{point.count || ""}</span><div style={{ height: `${Math.max(point.count ? 8 : 3, (point.count / maxDaily) * 100)}%` }} className={point.count ? "bar-fill" : "bar-empty"} /><small>{point.label}</small></div>)}</div><p className="chart-caption">Daily counts are calculated from the latest events returned by the API; no historical trend endpoint is available.</p></div> : <EmptyState title="No assessed events in this sample" detail="Event records appear here after an analyst runs an assessment." action={<button className="button button-secondary" onClick={() => onNavigate("events")}>Review events</button>} />}
       </Panel>
-      <Panel title="Detection status" subtitle="Active model configuration"><div className="status-list"><StatusLine label="API service" value={health?.status === "ok" ? "Operational" : "Unavailable"} tone={health?.status === "ok" ? "green" : "red"} /><StatusLine label="Artifact loaded" value={model?.model_loaded ? "Yes" : "No"} tone={model?.model_loaded ? "green" : "red"} /><StatusLine label="Fusion threshold" value={model?.fusion?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="RF threshold" value={model?.random_forest?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="Baseline users in artifact" value={model?.baseline_users?.toString() ?? "—"} /><StatusLine label="Service checked" value={health ? formatDate(health.timestamp) : "—"} /></div><button className="button button-secondary full-button" onClick={() => onNavigate("model")}>Runtime details <Icon name="arrow" /></button></Panel>
+      <Panel title="Detection status" subtitle="Active model configuration"><div className="status-list"><StatusLine label="API service" value={health?.status === "ok" ? "Operational" : health?.database_ready === false ? "Database unavailable" : health?.status === "degraded" ? "Degraded" : "Unavailable"} tone={health?.status === "ok" ? "green" : health?.status === "degraded" ? "amber" : "red"} /><StatusLine label="Artifact loaded" value={model?.model_loaded ? "Yes" : "No"} tone={model?.model_loaded ? "green" : "red"} /><StatusLine label="Fusion threshold" value={model?.fusion?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="RF threshold" value={model?.random_forest?.threshold?.toFixed(2) ?? "—"} /><StatusLine label="Baseline users in artifact" value={model?.baseline_users?.toString() ?? "—"} /><StatusLine label="Service checked" value={health ? formatDate(health.timestamp) : "—"} /></div><button className="button button-secondary full-button" onClick={() => onNavigate("model")}>Runtime details <Icon name="arrow" /></button></Panel>
     </div>
-    <Panel title="Analysis pipeline" subtitle="Queue, connected sources, and worker status reported by PostgreSQL"><div className="status-list"><StatusLine label="Waiting for baseline" value={operations?.jobs.pending_baseline.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.pending_baseline ? "amber" : "green"} /><StatusLine label="Queued for analysis" value={operations?.jobs.queued.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.queued ? "amber" : "green"} /><StatusLine label="Currently processing" value={operations?.jobs.processing.toLocaleString() ?? "Unavailable"} /><StatusLine label="Failed jobs" value={operations?.jobs.failed.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.failed ? "red" : "green"} /><StatusLine label="Excluded events" value={operations?.jobs.excluded.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.excluded ? "amber" : "green"} /><StatusLine label="Active workers" value={operations ? operations.active_workers.length.toString() : "Unavailable"} tone={operations?.active_workers.length ? "green" : "amber"} /><StatusLine label="Mean / p95 latency" value={operations?.completed_latency_ms.sample_size ? `${operations.completed_latency_ms.average?.toFixed(0)} / ${operations.completed_latency_ms.p95?.toFixed(0)} ms` : "No completed samples"} /><StatusLine label="Last successful ingestion" value={operations?.last_successful_ingestion_at ? formatDate(operations.last_successful_ingestion_at) : "No events received"} /></div>{operations?.connected_sources?.length ? <div className="version-section"><h3>Connected sources</h3>{operations.connected_sources.slice(0, 5).map((item) => <StatusLine key={item.source} label={`${item.source} (${item.event_count.toLocaleString()})`} value={formatDate(item.last_ingested_at)} />)}</div> : null}{operations?.recent_failures?.length ? <div className="version-section"><h3>Recent failed jobs</h3>{operations.recent_failures.slice(0, 3).map((failure) => <StatusLine key={failure.job_id} label={failure.error} value={`Attempts: ${failure.attempts}`} tone="red" />)}</div> : null}</Panel>
+    <Panel
+      title="Analysis pipeline"
+      subtitle={operations?.analysis_mode === "request_triggered" ? "Low-volume serverless request-triggered analysis · PostgreSQL queue & source telemetry" : "Queue, connected sources, and worker status reported by PostgreSQL"}
+      action={accountRole === "admin" && hasRetryableJobs ? <button className="button button-secondary" disabled={retryBusy} onClick={onRetryJobs}>{retryBusy ? "Processing…" : "Process queued / retry failed"}</button> : undefined}
+    ><div className="status-list"><StatusLine label="Execution mode" value={operations?.analysis_mode === "request_triggered" ? "Request-triggered (serverless)" : "Background worker"} /><StatusLine label="Waiting for baseline" value={operations?.jobs.pending_baseline.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.pending_baseline ? "amber" : "green"} /><StatusLine label="Queued for analysis" value={operations?.jobs.queued.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.queued ? "amber" : "green"} /><StatusLine label="Currently processing" value={operations?.jobs.processing.toLocaleString() ?? "Unavailable"} /><StatusLine label="Completed jobs" value={operations?.jobs.completed.toLocaleString() ?? "Unavailable"} tone="green" /><StatusLine label="Failed jobs" value={operations?.jobs.failed.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.failed ? "red" : "green"} /><StatusLine label="Excluded events" value={operations?.jobs.excluded.toLocaleString() ?? "Unavailable"} tone={operations?.jobs.excluded ? "amber" : "green"} /><StatusLine label="Active workers" value={operations ? (operations.analysis_mode === "request_triggered" && operations.active_workers.length === 0 ? "0 (on-demand API mode)" : operations.active_workers.length.toString()) : "Unavailable"} tone={operations?.active_workers.length ? "green" : "amber"} /><StatusLine label="Mean / p95 latency" value={operations?.completed_latency_ms.sample_size ? `${operations.completed_latency_ms.average?.toFixed(0)} / ${operations.completed_latency_ms.p95?.toFixed(0)} ms` : "No completed samples"} /><StatusLine label="Last successful ingestion" value={operations?.last_successful_ingestion_at ? formatDate(operations.last_successful_ingestion_at) : "No events received"} /></div>{operations?.connected_sources?.length ? <div className="version-section"><h3>Connected sources</h3>{operations.connected_sources.slice(0, 5).map((item) => <StatusLine key={item.source} label={`${item.source} (${item.event_count.toLocaleString()})`} value={formatDate(item.last_ingested_at)} />)}</div> : null}{operations?.recent_failures?.length ? <div className="version-section"><h3>Recent failed jobs</h3>{operations.recent_failures.slice(0, 3).map((failure) => <StatusLine key={failure.job_id} label={failure.error} value={`Attempts: ${failure.attempts}`} tone="red" />)}</div> : null}</Panel>
     <div className="overview-grid overview-grid-lower"><Panel title="Recent suspicious activity" subtitle="Anomalous assessments in the latest event sample" action={<button className="text-button" onClick={() => onNavigate("assessments")}>All assessments <Icon name="arrow" /></button>}>
       {suspicious.length ? <div className="compact-list">{suspicious.slice(0, 5).map((event) => <button className="activity-row" key={event.id} onClick={() => onEvent(event)}><span className="activity-mark danger"><Icon name="warning" /></span><span className="activity-main"><strong>{event.event_type}</strong><small>{event.user_external_id} · {event.city ?? event.country ?? "Location unavailable"}</small></span><span className="activity-score">{scoreText(event.assessment?.score)}</span><span className="activity-date">{formatDate(event.timestamp)}</span><Icon name="arrow" /></button>)}</div> : <EmptyState title="No anomalous assessments found" detail="This reflects assessed events in the current API sample. Unassessed activity is not included." />}
     </Panel><Panel title="Alert queue" subtitle="Current alerts from the API" action={<button className="text-button" onClick={() => onNavigate("alerts")}>Open queue <Icon name="arrow" /></button>}>{alerts.length ? <div className="compact-list">{alerts.slice(0, 5).map((alert) => <div className="queue-row" key={alert.id}><span className={`severity-dot ${toneFor(alert.severity)}`} /><div className="activity-main"><strong>{alert.title}</strong><small>{alert.user_id} · {alert.event_type}</small></div><Pill tone={toneFor(alert.status)}>{alert.status}</Pill><span className="queue-score">{scoreText(alert.score)}</span></div>)}</div> : <EmptyState title="No alerts returned" detail="Alerts are created when a stored event assessment is anomalous." />}</Panel></div>
@@ -463,7 +497,9 @@ function BaselinesView({ users, usersTotal, usersPage, usersPageSize, selectedId
 }
 
 function ModelView({ health, model }: { health: HealthResponse | null; model: ModelResponse | null }) {
-  return <div className="stack-md"><div className="metric-grid metric-grid-three"><Metric label="API service" value={health?.status === "ok" ? "Operational" : "Unavailable"} icon="server" tone={health?.status === "ok" ? "green" : "red"} detail={health?.service ?? "Health endpoint"} /><Metric label="Inference artifact" value={model?.model_loaded ? "Loaded" : "Unavailable"} icon="cpu" tone={model?.model_loaded ? "green" : "red"} detail={model?.artifact_schema_version ? `Schema ${model.artifact_schema_version}` : "Model status"} /><Metric label="Hybrid threshold" value={model?.fusion?.threshold?.toFixed(2) ?? "—"} icon="chart" detail="Active fusion decision threshold" /></div><div className="overview-grid"><Panel title="Random forest" subtitle="Values from the loaded artifact"><div className="status-list"><StatusLine label="Anomaly threshold" value={model?.random_forest?.threshold?.toFixed(3) ?? "—"} /><StatusLine label="Estimators" value={model?.random_forest?.n_estimators?.toString() ?? "—"} /><StatusLine label="Maximum depth" value={model?.random_forest?.max_depth?.toString() ?? "—"} /></div></Panel><Panel title="Score fusion" subtitle="Configured component weights"><div className="weight-list"><WeightBar label="Random forest" value={model?.fusion?.weights.random_forest ?? 0} /><WeightBar label="Behavioral risk" value={model?.fusion?.weights.behavioral_risk ?? 0} /></div><div className="status-list mt-list"><StatusLine label="Fusion threshold" value={model?.fusion?.threshold?.toFixed(3) ?? "—"} /><StatusLine label="Baseline users bundled in artifact" value={model?.baseline_users?.toString() ?? "—"} /></div></Panel></div><Panel title="Runtime provenance"><div className="status-list"><StatusLine label="Model status" value={model?.status ?? "Unavailable"} /><StatusLine label="Artifact schema" value={model?.artifact_schema_version ?? "—"} /><StatusLine label="Artifact created" value={model?.artifact_created_at ? formatDate(model.artifact_created_at) : "—"} /><StatusLine label="Health timestamp" value={health ? formatDate(health.timestamp) : "—"} /></div></Panel></div>;
+  const apiValue = health?.status === "ok" ? "Operational" : health?.database_ready === false ? "Database unavailable" : health?.status === "degraded" ? "Degraded" : "Unavailable";
+  const apiTone = health?.status === "ok" ? "green" : health?.status === "degraded" ? "amber" : "red";
+  return <div className="stack-md"><div className="metric-grid metric-grid-three"><Metric label="API service" value={apiValue} icon="server" tone={apiTone} detail={health?.service ?? "Health endpoint"} /><Metric label="Inference artifact" value={model?.model_loaded ? "Loaded" : "Unavailable"} icon="cpu" tone={model?.model_loaded ? "green" : "red"} detail={model?.artifact_schema_version ? `Schema ${model.artifact_schema_version}` : "Model status"} /><Metric label="Hybrid threshold" value={model?.fusion?.threshold?.toFixed(2) ?? "—"} icon="chart" detail="Active fusion decision threshold" /></div><div className="overview-grid"><Panel title="Random forest" subtitle="Values from the loaded artifact"><div className="status-list"><StatusLine label="Anomaly threshold" value={model?.random_forest?.threshold?.toFixed(3) ?? "—"} /><StatusLine label="Estimators" value={model?.random_forest?.n_estimators?.toString() ?? "—"} /><StatusLine label="Maximum depth" value={model?.random_forest?.max_depth?.toString() ?? "—"} /></div></Panel><Panel title="Score fusion" subtitle="Configured component weights"><div className="weight-list"><WeightBar label="Random forest" value={model?.fusion?.weights.random_forest ?? 0} /><WeightBar label="Behavioral risk" value={model?.fusion?.weights.behavioral_risk ?? 0} /></div><div className="status-list mt-list"><StatusLine label="Fusion threshold" value={model?.fusion?.threshold?.toFixed(3) ?? "—"} /><StatusLine label="Baseline users bundled in artifact" value={model?.baseline_users?.toString() ?? "—"} /></div></Panel></div><Panel title="Runtime provenance"><div className="status-list"><StatusLine label="Model status" value={model?.status ?? "Unavailable"} /><StatusLine label="Artifact schema" value={model?.artifact_schema_version ?? "—"} /><StatusLine label="Artifact created" value={model?.artifact_created_at ? formatDate(model.artifact_created_at) : "—"} /><StatusLine label="Health timestamp" value={health ? formatDate(health.timestamp) : "—"} /></div></Panel></div>;
 }
 
 function AccessView({ account, form, accounts, page, busy, loading, onChange, onSubmit, onPage, onUpdate, onOpenSessions }: {

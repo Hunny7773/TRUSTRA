@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,9 @@ class Settings(BaseSettings):
     project_name: str = "TRUSTRA"
     version: str = "0.1.0"
     environment: str = "development"
+    analysis_mode: Literal["worker", "request_triggered"] = "worker"
+    inline_analysis_timeout_seconds: float = 10.0
+    admin_retry_max_batch: int = 10
 
     risk_threshold: float = 0.70
     high_risk_threshold: float = 0.85

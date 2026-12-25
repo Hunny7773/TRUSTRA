@@ -3,6 +3,12 @@
 > **Pre-condition**: Local `trustra` (`d15a6b4c92e1`) and `trustra_test` (`c7e2a8f41d09`) must NEVER be referenced or migrated during staging setup.
 
 ## Phase 1 — Create Staging PostgreSQL & Apply Migrations
+> **Recommended Interactive One-Step Helper (`scripts/configure_neon_staging.py`)**: After creating your free Neon project, you can run:
+> ```powershell
+> .\.venv\Scripts\python.exe scripts\configure_neon_staging.py --admin-email <your-admin-email> --bundle-dir "<path-to-vercel-api-staging-bundle>"
+> ```
+> It prompts via hidden input (`getpass`) for both Neon URLs and your permanent Admin password, rejects `localhost` / `trustra` / `trustra_test`, runs `alembic upgrade head`, verifies all 13 tables, provisions your one-time Admin account, and sets `DATABASE_URL` privately in Vercel.
+
 1. Provision an empty hosted PostgreSQL database (recommended: **Neon** in `ap-southeast-1` Singapore via Vercel Marketplace or Neon Console).
 2. Obtain BOTH the **Direct** connection string (`DIRECT_DATABASE_URL` for migrations & worker) and **Pooled** connection string (`POOLED_DATABASE_URL` for Vercel API functions).
 3. Verify Alembic head locally (`c7e2a8f41d09`) and apply migrations explicitly against the staging **Direct** DSN:
@@ -16,12 +22,14 @@
 4. Verify tables exist (`users`, `events`, `risk_assessments`, `risk_factors`, `alerts`, `behavior_baselines`, `behavior_baseline_versions`, `event_analysis_jobs`, `analysis_worker_heartbeats`, `event_sequence_evidences`, `user_accounts`, `analyst_sessions`, `audit_logs`).
 
 ## Phase 2 — Provision Initial Staging Admin
-Run the existing provisioning script **against the staging Direct DSN** (never copy local Admin hashes):
+Run the one-time provisioning script **against the staging Direct DSN** (never copy local Admin hashes; disabled automatically once any Admin exists):
 ```powershell
 $env:ENVIRONMENT = "staging"
 $env:DATABASE_URL = "<STAGING_DIRECT_DATABASE_URL>"
-.\.venv\Scripts\python.exe scripts\provision_admin.py
+$env:DATABASE_SSLMODE = "require"
+.\.venv\Scripts\python.exe scripts\provision_admin.py admin@example.com
 ```
+*(Prompts interactively via `getpass` for a 12+ character password twice; never pass passwords on the CLI.)*
 
 ## Phase 3 — Deploy Project B: `trustra-api-staging` (Repository Root)
 1. Link repository root (do not commit `.vercel/`):
@@ -35,10 +43,13 @@ $env:DATABASE_URL = "<STAGING_DIRECT_DATABASE_URL>"
    ```
 3. Set Production environment variables on `trustra-api-staging` (`vercel env add <NAME> production`):
    - `ENVIRONMENT=staging`
+   - `ANALYSIS_MODE=request_triggered`
+   - `INLINE_ANALYSIS_TIMEOUT_SECONDS=10`
+   - `ADMIN_RETRY_MAX_BATCH=10`
    - `DATABASE_URL=<STAGING_POOLED_DATABASE_URL>`
    - `DATABASE_SSLMODE=require`
    - `INGESTION_API_KEY=<GENERATED_STAGING_KEY>`
-   - `CORS_ORIGINS=https://<staging-dashboard-domain>`
+   - `CORS_ORIGINS=https://trustra-dashboard-staging.vercel.app`
    - `MODEL_ARTIFACT_PATH=./artifacts/trustra_model.joblib`
 4. Deploy:
    ```powershell
@@ -58,11 +69,12 @@ $env:DATABASE_URL = "<STAGING_DIRECT_DATABASE_URL>"
    ```
 2. Update `CORS_ORIGINS` on `trustra-api-staging` if the exact dashboard domain changed, and redeploy API.
 
-## Phase 5 — Deploy Background Worker (`deployment/vercel-worker/Dockerfile`)
-- **Option A (External Container Worker — Fly.io / Railway / Render / Cloud Run, recommended on Vercel Hobby)**:
+## Phase 5 — Background Execution Mode (`$0/mo` Serverless vs Future Worker)
+- **Zero-Cost Request-Triggered Mode (Default on Vercel Hobby staging)**:
+  With `ANALYSIS_MODE=request_triggered`, `POST /events` commits the `Event` and `EventAnalysisJob` first, then executes `AnalysisWorker.process_one(job.id)` for that single job within `INLINE_ANALYSIS_TIMEOUT_SECONDS=10` without keeping a background daemon polling Neon. If any job stays `queued` or transitions to `failed` (or after baseline enrollment releases waiting jobs), use the Admin-only `POST /operations/analysis/retry` endpoint or the **Process queued / retry failed** button in the Overview dashboard.
+- **Future External Container Worker (`deployment/vercel-worker/Dockerfile`, when scaling beyond low-volume staging)**:
   1. Build from repository root: `docker build --platform linux/amd64 -f deployment/vercel-worker/Dockerfile -t trustra-worker:staging .`
-  2. Verify Linux runtime & model inside container before starting daemon: `docker run --rm trustra-worker:staging python scripts/verify_runtime_smoke.py` (or copy `scripts/verify_runtime_smoke.py` temporarily; note `Dockerfile` already asserts `trustra_model.joblib` SHA-256 `ebe4cbf...` at build time).
-  3. Run container with `ENVIRONMENT=staging`, `DATABASE_URL=<STAGING_DIRECT_DATABASE_URL>`, `DATABASE_SSLMODE=require`, `MODEL_ARTIFACT_PATH=/app/artifacts/trustra_model.joblib`.
+  2. Switch `ANALYSIS_MODE=worker` and deploy container with `ENVIRONMENT=staging`, `DATABASE_URL=<STAGING_DIRECT_DATABASE_URL>`, `DATABASE_SSLMODE=require`, `MODEL_ARTIFACT_PATH=/app/artifacts/trustra_model.joblib`.
 - **Option B (Vercel Daemon — requires Vercel Pro upgrade & explicit approval)**:
   Copy `deployment/vercel-worker/vercel.daemon.example.json` to `vercel.json` on `trustra-api-staging` and `vercel deploy --prod`.
 

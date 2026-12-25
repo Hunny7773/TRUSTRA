@@ -37,8 +37,10 @@ DATABASE_URL = resolve_database_url()
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
+    pool_recycle=300,
     pool_size=settings.database_pool_size,
     max_overflow=settings.database_max_overflow,
+    connect_args={"connect_timeout": 10},
 )
 
 if settings.environment == "test" and DATABASE_URL.database != "trustra_test":

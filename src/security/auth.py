@@ -39,9 +39,15 @@ def token_digest(token: str) -> str:
 def current_account(credentials: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)) -> UserAccount:
     if credentials is None:
         raise HTTPException(401, "Authentication required.", headers={"WWW-Authenticate": "Bearer"})
-    session = db.query(AnalystSession).filter_by(token_hash=token_digest(credentials.credentials), revoked_at=None).first()
-    if session is None or session.expires_at <= datetime.now(timezone.utc) or session.account.status != "active":
+    session = db.query(AnalystSession).filter_by(token_hash=token_digest(credentials.credentials)).first()
+    if session is None:
         raise HTTPException(401, "Session is invalid or expired.", headers={"WWW-Authenticate": "Bearer"})
+    if session.revoked_at is not None:
+        raise HTTPException(401, "Your session has been revoked. Sign in again.", headers={"WWW-Authenticate": "Bearer"})
+    if session.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(401, "Your session has expired. Sign in again.", headers={"WWW-Authenticate": "Bearer"})
+    if session.account.status != "active":
+        raise HTTPException(403, "Your analyst account is disabled. Contact an administrator.")
     return session.account
 
 

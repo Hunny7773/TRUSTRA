@@ -185,6 +185,44 @@ class AnalysisWorker:
                 engine.dispose()
 
 
+def run_bounded_jobs(
+    inference: HybridRiskInference,
+    *,
+    job_ids: list[uuid.UUID] | None = None,
+    max_jobs: int = 1,
+    max_seconds: float = 10.0,
+    worker_prefix: str = "inline",
+) -> dict[str, object]:
+    """Process at most `max_jobs` queued jobs within `max_seconds` without altering persistent worker heartbeats."""
+    started = time.monotonic()
+    deadline = started + max(0.5, max_seconds)
+    worker = AnalysisWorker(
+        inference,
+        worker_id=f"{worker_prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+    )
+    attempted = 0
+    timed_out = False
+
+    if job_ids is not None:
+        for jid in job_ids[: max(0, max_jobs)]:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            if worker.process_one(jid):
+                attempted += 1
+    else:
+        while attempted < max_jobs:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            if not worker.process_one():
+                break
+            attempted += 1
+
+    elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+    return {"attempted": attempted, "timed_out": timed_out, "elapsed_ms": elapsed_ms}
+
+
 def main() -> None:
     worker = AnalysisWorker(load_inference())
     signal.signal(signal.SIGINT, worker.request_shutdown)

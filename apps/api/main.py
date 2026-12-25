@@ -9,9 +9,12 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import select
+from sqlalchemy.exc import InterfaceError, OperationalError, TimeoutError as SQLAlchemyTimeoutError
+import psycopg
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.api.routes.events import router as events_router
 from src.api.routes.alerts import router as alerts_router
@@ -85,6 +88,26 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-TRUSTRA-Ingestion-Key"],
 )
 
+DATABASE_UNAVAILABLE_MESSAGE = "TRUSTRA is temporarily unable to connect to its database. Please try again shortly."
+
+
+def _database_unavailable_response(_request: Request, _exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": DATABASE_UNAVAILABLE_MESSAGE},
+        headers={"Retry-After": "5"},
+    )
+
+
+for _exc_type in (
+    OperationalError,
+    InterfaceError,
+    SQLAlchemyTimeoutError,
+    psycopg.OperationalError,
+    psycopg.InterfaceError,
+):
+    app.add_exception_handler(_exc_type, _database_unavailable_response)
+
 app.include_router(users_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
@@ -121,6 +144,8 @@ def health(request: Request) -> dict[str, object]:
         "status": status,
         "service": "trustra-api",
         "version": APP_VERSION,
+        "environment": settings.environment,
+        "analysis_mode": settings.analysis_mode,
         "model_loaded": ready,
         "database_ready": database_ready,
         "schema_ready": schema_ready,

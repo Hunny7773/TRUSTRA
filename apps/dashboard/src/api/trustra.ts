@@ -1,11 +1,24 @@
-export interface HealthResponse { status: "ok" | "starting" | "degraded"; service: string; version: string; model_loaded: boolean; database_ready?: boolean; schema_ready?: boolean; migration_revision?: string | null; ingestion_ready?: boolean; timestamp: string; }
+export interface HealthResponse { status: "ok" | "starting" | "degraded"; service: string; version: string; environment?: string; analysis_mode?: "worker" | "request_triggered"; model_loaded: boolean; database_ready?: boolean; schema_ready?: boolean; migration_revision?: string | null; ingestion_ready?: boolean; timestamp: string; }
 export interface AnalysisOperations {
-  checked_at: string; last_successful_ingestion_at: string | null;
+  checked_at: string; analysis_mode?: "worker" | "request_triggered"; last_successful_ingestion_at: string | null;
   jobs: { pending: number; pending_baseline: number; queued: number; processing: number; completed: number; failed: number; excluded: number };
   completed_latency_ms: { sample_size: number; average: number | null; p95: number | null };
   active_workers: { worker_id: string; started_at: string; last_seen_at: string }[];
   connected_sources?: { source: string; event_count: number; last_ingested_at: string | null }[];
   recent_failures?: { job_id: string; event_id: string; attempts: number; error: string; updated_at: string }[];
+}
+export interface AnalysisRetryResult {
+  analysis_mode: "worker" | "request_triggered";
+  batch_limit: number;
+  reset_failed: number;
+  attempted: number;
+  completed: number;
+  pending_baseline: number;
+  excluded: number;
+  requeued: number;
+  failed: number;
+  timed_out: boolean;
+  elapsed_ms: number;
 }
 export interface ModelResponse {
   status: "ready" | "not_ready";
@@ -86,18 +99,34 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000
 const TOKEN_KEY = "trustra_access_token";
 const token = () => localStorage.getItem(TOKEN_KEY);
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (token()) headers.set("Authorization", `Bearer ${token()}`);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError("Unable to reach the TRUSTRA API service. Please try again shortly.", 0);
+  }
   if (!response.ok) {
-    let message = `Request failed (${response.status})`;
+    let message = response.status === 503
+      ? "TRUSTRA is temporarily unable to connect to its database. Please try again shortly."
+      : `Request failed (${response.status})`;
     try {
       const body = await response.json() as { detail?: string };
       if (body.detail) message = body.detail;
     } catch { /* Keep the status based message when the response is not JSON. */ }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -119,6 +148,12 @@ export async function logout() {
 export function getHealth() { return request<HealthResponse>("/health"); }
 export function getModel() { return request<ModelResponse>("/model"); }
 export function getAnalysisOperations() { return request<AnalysisOperations>("/operations/analysis"); }
+export function retryAnalysisJobs(maxJobs = 5, includeFailed = true) {
+  return request<AnalysisRetryResult>("/operations/analysis/retry", {
+    method: "POST",
+    body: JSON.stringify({ max_jobs: maxJobs, include_failed: includeFailed }),
+  });
+}
 export function getUsers(
   page = 1,
   status = "",

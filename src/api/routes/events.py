@@ -2,13 +2,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from src.api.database_schemas import (
     EventCreate,
     EventListResponse,
     EventResponse,
 )
+from src.core.config import settings
 from src.db.database import get_db
 from src.db.exceptions import (
     EventAlreadyExistsError,
@@ -25,6 +26,7 @@ from src.db.services.analysis_service import (
     has_sequence_evidence_table,
 )
 from src.security.auth import require_ingestion_key, require_roles
+from src.worker.analysis_worker import run_bounded_jobs
 
 
 router = APIRouter(prefix="/events", tags=["Events"])
@@ -95,15 +97,46 @@ def serialize_event(event, sequence_evidence: EventSequenceEvidence | None = Non
 )
 def ingest_event(
     payload: EventCreate,
+    request: Request,
     db: Session = Depends(get_db),
     _ingestion_key: None = Depends(require_ingestion_key),
 ):
     try:
         event = EventService(db).ingest(payload.model_dump())
-        db.refresh(event, ["user"])
-        job = db.scalar(select(EventAnalysisJob).where(EventAnalysisJob.event_id == event.id))
-        event.analysis_job = job
-        return serialize_event(event)
+        event_id = event.id
+        job = db.scalar(select(EventAnalysisJob).where(EventAnalysisJob.event_id == event_id))
+        if (
+            settings.analysis_mode == "request_triggered"
+            and job is not None
+            and job.status == "queued"
+        ):
+            inference = getattr(request.app.state, "hybrid_inference", None)
+            if inference is not None:
+                try:
+                    run_bounded_jobs(
+                        inference,
+                        job_ids=[job.id],
+                        max_jobs=1,
+                        max_seconds=settings.inline_analysis_timeout_seconds,
+                        worker_prefix="inline-api",
+                    )
+                except Exception:
+                    # Event and queued analysis job are already committed; leave recoverable on error.
+                    pass
+        db.expire_all()
+        loaded = db.scalar(
+            select(Event)
+            .where(Event.id == event_id)
+            .options(
+                selectinload(Event.user),
+                selectinload(Event.analysis_job),
+                selectinload(Event.risk_assessment),
+            )
+        )
+        seq_row = None
+        if loaded is not None and loaded.risk_assessment is not None and has_sequence_evidence_table(db):
+            seq_row = db.scalar(select(EventSequenceEvidence).where(EventSequenceEvidence.event_id == loaded.id))
+        return serialize_event(loaded or event, seq_row)
     except UserNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
