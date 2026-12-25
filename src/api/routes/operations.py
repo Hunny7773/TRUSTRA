@@ -42,10 +42,39 @@ def analysis_operations(db: Session = Depends(get_db), _actor=Depends(require_ro
         .order_by(AnalysisWorkerHeartbeat.last_seen_at.desc())
     ).all()
     last_ingested_at = db.scalar(select(func.max(Event.ingested_at)))
+    source_rows = db.execute(
+        select(
+            Event.source,
+            func.count(Event.id),
+            func.max(Event.ingested_at),
+        )
+        .group_by(Event.source)
+        .order_by(func.max(Event.ingested_at).desc())
+    ).all()
+    failure_rows = db.scalars(
+        select(EventAnalysisJob)
+        .where(EventAnalysisJob.status == "failed")
+        .order_by(EventAnalysisJob.created_at.desc())
+        .limit(10)
+    ).all()
     return {
         "checked_at": now,
         "last_successful_ingestion_at": last_ingested_at,
         "jobs": counts,
         "completed_latency_ms": {"sample_size": len(latencies_ms), "average": average, "p95": p95},
         "active_workers": [{"worker_id": row.worker_id, "started_at": row.started_at, "last_seen_at": row.last_seen_at} for row in workers],
+        "connected_sources": [
+            {"source": source, "event_count": count, "last_ingested_at": latest}
+            for source, count, latest in source_rows
+        ],
+        "recent_failures": [
+            {
+                "job_id": str(row.id),
+                "event_id": str(row.event_id),
+                "attempts": row.attempts,
+                "error": row.last_error or row.status_reason or "Unknown failure",
+                "updated_at": row.created_at,
+            }
+            for row in failure_rows
+        ],
     }

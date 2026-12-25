@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -47,6 +49,9 @@ def list_users(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     status: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
+    sort_by: Literal["created_at", "name", "status", "last_seen_at"] = Query(default="created_at"),
+    sort_dir: Literal["asc", "desc"] = Query(default="desc"),
     db: Session = Depends(get_db),
     _actor=Depends(require_roles("admin", "analyst", "viewer")),
 ):
@@ -54,6 +59,9 @@ def list_users(
         page=page,
         page_size=page_size,
         status=status,
+        search=search,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
 
     return UserListResponse(

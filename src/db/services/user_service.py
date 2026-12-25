@@ -71,8 +71,18 @@ class UserService:
         page: int,
         page_size: int,
         status: str | None = None,
+        search: str | None = None,
+        sort_by: str = "created_at",
+        sort_dir: str = "desc",
     ):
-        return self.repository.list(page, page_size, status)
+        return self.repository.list(
+            page,
+            page_size,
+            status=status,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
 
     def update(
         self,

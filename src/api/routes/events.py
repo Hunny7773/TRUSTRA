@@ -18,7 +18,12 @@ from src.db.exceptions import (
 from src.db.services.event_service import EventService
 from src.db.models.event import Event
 from src.db.models.analysis_job import EventAnalysisJob
-from src.db.services.analysis_service import AnalysisFailure, analyze_stored_event as analyze_event_service
+from src.db.models.sequence_evidence import EventSequenceEvidence
+from src.db.services.analysis_service import (
+    AnalysisFailure,
+    analyze_stored_event as analyze_event_service,
+    has_sequence_evidence_table,
+)
 from src.security.auth import require_ingestion_key, require_roles
 
 
@@ -41,8 +46,26 @@ def analyze_stored_event(event_id: UUID, request: Request, db: Session = Depends
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
-def serialize_event(event) -> EventResponse:
+def serialize_event(event, sequence_evidence: EventSequenceEvidence | None = None) -> EventResponse:
     assessment = event.risk_assessment
+    assessment_dict = None
+    if assessment is not None:
+        assessment_dict = {
+            "score": assessment.hybrid_score,
+            "decision": assessment.decision,
+            "risk_level": assessment.risk_level,
+            "reasons": [factor.reason for factor in assessment.factors],
+            "model_fingerprint": assessment.model_fingerprint,
+            "baseline_version": assessment.baseline_version,
+        }
+        if sequence_evidence is not None:
+            assessment_dict["sequence_evidence"] = {
+                "engine_version": sequence_evidence.engine_version,
+                "observation_window_minutes": sequence_evidence.observation_window_minutes,
+                "data_confidence": sequence_evidence.data_confidence,
+                "missing_telemetry": sequence_evidence.missing_telemetry,
+                "findings": sequence_evidence.findings,
+            }
     return EventResponse(
         id=event.id,
         user_external_id=event.user.external_id,
@@ -61,18 +84,7 @@ def serialize_event(event) -> EventResponse:
         analysis_status=event.analysis_job.status if event.analysis_job else ("completed" if assessment is not None else None),
         analysis_attempts=event.analysis_job.attempts if event.analysis_job else 0,
         analysis_detail=event.analysis_job.status_reason if event.analysis_job else None,
-        assessment=(
-            {
-                "score": assessment.hybrid_score,
-                "decision": assessment.decision,
-                "risk_level": assessment.risk_level,
-                "reasons": [factor.reason for factor in assessment.factors],
-                "model_fingerprint": assessment.model_fingerprint,
-                "baseline_version": assessment.baseline_version,
-            }
-            if assessment is not None
-            else None
-        ),
+        assessment=assessment_dict,
     )
 
 
@@ -131,8 +143,14 @@ def list_events(
         source=source,
     )
 
+    seq_map: dict[UUID, EventSequenceEvidence] = {}
+    event_ids = [event.id for event in items if event.risk_assessment is not None]
+    if event_ids and has_sequence_evidence_table(db):
+        rows = db.scalars(select(EventSequenceEvidence).where(EventSequenceEvidence.event_id.in_(event_ids))).all()
+        seq_map = {row.event_id: row for row in rows}
+
     return EventListResponse(
-        items=[serialize_event(event) for event in items],
+        items=[serialize_event(event, seq_map.get(event.id)) for event in items],
         page=page,
         page_size=page_size,
         total=total,

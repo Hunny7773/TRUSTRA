@@ -17,15 +17,30 @@ router = APIRouter(prefix="/users", tags=["Behavioral Baselines"])
 
 class BaselineEnrollment(BaseModel):
     confirmed_event_ids: list[UUID] = Field(min_length=1, max_length=5000)
+    confirmed_benign_failure_ids: list[UUID] = Field(default_factory=list, max_length=1000)
     reason: str = Field(min_length=8, max_length=200)
     reviewed_as_normal: Literal[True]
 
 
 def serialize(row: BehaviorBaseline | None, minimum: int) -> dict:
     if row is None:
-        return {"status": "onboarding", "event_count": 0, "minimum_events": minimum, "version": None}
-    return {"status": row.maturity, "event_count": row.event_count, "minimum_events": minimum,
-            "version": row.baseline_version, "profile": row.profile, "updated_at": row.updated_at}
+        return {
+            "status": "onboarding",
+            "event_count": 0,
+            "minimum_events": minimum,
+            "version": None,
+            "failure_rate_status": "no_login_attempts",
+        }
+    failure_stats = (row.profile or {}).get("login_failure_stats", {})
+    return {
+        "status": row.maturity,
+        "event_count": row.event_count,
+        "minimum_events": minimum,
+        "version": row.baseline_version,
+        "profile": row.profile,
+        "failure_rate_status": failure_stats.get("status", "unmeasured_legacy_v1"),
+        "updated_at": row.updated_at,
+    }
 
 
 @router.get("/{external_id}/baseline")
@@ -48,6 +63,7 @@ def enroll_baseline(external_id: str, payload: BaselineEnrollment, db: Session =
             payload.confirmed_event_ids,
             payload.reason,
             reviewed_as_normal=payload.reviewed_as_normal,
+            confirmed_benign_failure_ids=payload.confirmed_benign_failure_ids,
         )
     except BaselineEnrollmentError as exc:
         raise HTTPException(422, str(exc)) from exc

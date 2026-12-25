@@ -315,3 +315,38 @@ def test_concurrent_baseline_updates_are_serialized_and_versioned():
             assert sorted(row["version"] for row in history.json()) == [1, 2]
         finally:
             cleanup_user(user_id)
+
+
+def test_server_side_user_search_filter_and_sort():
+    token = uuid4().hex[:8]
+    ids = [f"search-{token}-a", f"search-{token}-b", f"search-{token}-c"]
+    with TestClient(app) as client:
+        authenticate_admin(client)
+        try:
+            assert client.post("/users", json={"external_id": ids[0], "name": f"Alpha {token}", "email": f"alpha-{token}@example.com"}).status_code == 201
+            assert client.post("/users", json={"external_id": ids[1], "name": f"Beta {token}", "email": f"beta-{token}@example.com"}).status_code == 201
+            assert client.post("/users", json={"external_id": ids[2], "name": f"Gamma {token}", "email": f"gamma-{token}@example.com"}).status_code == 201
+            assert client.post(f"/users/{ids[2]}/deactivate").status_code == 200
+
+            page_one = client.get("/users", params={"search": token, "page": 1, "page_size": 2, "sort_by": "name", "sort_dir": "asc"})
+            assert page_one.status_code == 200
+            assert page_one.json()["total"] == 3
+            assert [row["external_id"] for row in page_one.json()["items"]] == [ids[0], ids[1]]
+
+            page_two = client.get("/users", params={"search": token, "page": 2, "page_size": 2, "sort_by": "name", "sort_dir": "asc"})
+            assert page_two.status_code == 200
+            assert page_two.json()["total"] == 3
+            assert [row["external_id"] for row in page_two.json()["items"]] == [ids[2]]
+
+            by_email = client.get("/users", params={"search": f"beta-{token}@example.com"})
+            assert by_email.status_code == 200
+            assert by_email.json()["total"] == 1
+            assert by_email.json()["items"][0]["external_id"] == ids[1]
+
+            active_only = client.get("/users", params={"search": token, "status": "active"})
+            assert active_only.status_code == 200
+            assert active_only.json()["total"] == 2
+            assert {row["external_id"] for row in active_only.json()["items"]} == {ids[0], ids[1]}
+        finally:
+            for external_id in ids:
+                cleanup_user(external_id)

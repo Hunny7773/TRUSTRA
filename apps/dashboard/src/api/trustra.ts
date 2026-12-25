@@ -4,6 +4,8 @@ export interface AnalysisOperations {
   jobs: { pending: number; pending_baseline: number; queued: number; processing: number; completed: number; failed: number; excluded: number };
   completed_latency_ms: { sample_size: number; average: number | null; p95: number | null };
   active_workers: { worker_id: string; started_at: string; last_seen_at: string }[];
+  connected_sources?: { source: string; event_count: number; last_ingested_at: string | null }[];
+  recent_failures?: { job_id: string; event_id: string; attempts: number; error: string; updated_at: string }[];
 }
 export interface ModelResponse {
   status: "ready" | "not_ready";
@@ -17,7 +19,34 @@ export interface ModelResponse {
 }
 export interface Page<T> { items: T[]; page: number; page_size: number; total: number; }
 export interface UserRow { id: string; external_id: string; name: string; email: string | null; status: string; created_at: string; last_seen_at: string | null; }
-export interface EventAssessment { score: number; decision: string; risk_level: string; reasons: string[]; model_fingerprint?: string | null; baseline_version?: number | null; }
+export interface SequenceFinding {
+  rule_id: string;
+  title: string;
+  severity: string;
+  confidence: string;
+  summary: string;
+  mitre_detection_strategy: string;
+  ocsf_class_uid: number;
+  correlating_event_ids: string[];
+  required_fields: string[];
+}
+export interface SequenceEvidence {
+  engine_version: string;
+  observation_window_minutes: number;
+  data_confidence: string;
+  missing_telemetry: string[];
+  unsupported_rules?: string[];
+  findings: SequenceFinding[];
+}
+export interface EventAssessment {
+  score: number;
+  decision: string;
+  risk_level: string;
+  reasons: string[];
+  model_fingerprint?: string | null;
+  baseline_version?: number | null;
+  sequence_evidence?: SequenceEvidence | null;
+}
 export interface EventRow {
   id: string; user_external_id: string; external_event_id: string | null; source: string; event_type: string;
   timestamp: string; device_id: string | null; ip_address: string | null; country: string | null;
@@ -90,9 +119,21 @@ export async function logout() {
 export function getHealth() { return request<HealthResponse>("/health"); }
 export function getModel() { return request<ModelResponse>("/model"); }
 export function getAnalysisOperations() { return request<AnalysisOperations>("/operations/analysis"); }
-export function getUsers(page = 1, status = "") {
-  const query = new URLSearchParams({ page: String(page), page_size: "50" });
+export function getUsers(
+  page = 1,
+  status = "",
+  search = "",
+  sortBy: "created_at" | "name" | "status" | "last_seen_at" = "created_at",
+  sortDir: "asc" | "desc" = "desc",
+) {
+  const query = new URLSearchParams({
+    page: String(page),
+    page_size: "50",
+    sort_by: sortBy,
+    sort_dir: sortDir,
+  });
   if (status) query.set("status", status);
+  if (search.trim()) query.set("search", search.trim());
   return request<Page<UserRow>>(`/users?${query}`);
 }
 export function getUser(id: string) { return request<UserRow>(`/users/${encodeURIComponent(id)}`); }
